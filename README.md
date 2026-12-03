@@ -12,7 +12,9 @@ Grind macro for **Attack on Titan Revolution** (Roblox), built for Colossal user
 - Smart waits: sees when you're shifted and when the shifted ability 4 has gone off, instead of fixed waits.
 - Speed finder: tests shorter dash / strafe times and keeps only what is really faster.
 - Reads the result and loot on every end screen; stats, run history, per-step times and an analytics page.
-- Discord webhook / bot (messages, stats graph, remote commands), auto-reconnect, session limits.
+- Reads the gold and EXP each run gives - per hour on the Loot page and in Discord.
+- Discord webhook / bot (messages, stats graph, remote commands), auto-reconnect (to your private server if you like; also when the game freezes or too many runs fail in a row), session limits.
+- Tells you when a new version (or a fixed exe) is out.
 - Works fullscreen or windowed; themes and accent colour.
 - **Feedback** button: report a bug or an idea - it opens a filled-in [issue](../../issues) here (optionally with your activity log, Windows name and links taken out).
 

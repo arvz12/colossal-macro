@@ -96,6 +96,8 @@ FEEDBACK_REPO = "arvz12/colossal-macro"  # Feedback opens a filled-in issue here
 # GitHub keeps a filled-in issue link through its sign-in page only while the link, encoded once more for the
 # login page, stays under about 7600 characters (tested Nov 2026); 6800 leaves room. The log is cut to fit.
 FEEDBACK_URL_MAX = 6800
+RELEASES_PAGE = "https://github.com/%s/releases" % FEEDBACK_REPO
+RELEASES_API = "https://api.github.com/repos/%s/releases?per_page=10" % FEEDBACK_REPO
 DISCORD_INVITE = "https://discord.gg/j2C5R3QBXk"  # the official Colossal Macro server (permanent invite)
 
 
@@ -330,8 +332,134 @@ def close_roblox():
             pass
 
 
-def launch_roblox_game():
-    os.startfile("roblox://placeId=%d" % ROBLOX_PLACE_ID)
+def launch_roblox_game(deeplink=None):
+    os.startfile(deeplink or "roblox://placeId=%d" % ROBLOX_PLACE_ID)
+
+
+def private_server_deeplink(link):
+    """The Roblox link that joins your private server, from the link Roblox gives you (a share link, or an old
+    games link with privateServerLinkCode), or None when it isn't an AOTR private server link."""
+    link = (link or "").strip()
+    m = re.search(r"roblox\.com/share\?(?:\S*?&)?code=([A-Za-z0-9]+)", link, re.IGNORECASE)
+    if m and re.search(r"[?&]type=server(?:&|$)", link, re.IGNORECASE):
+        return "roblox://navigation/share_links?code=%s&type=Server" % m.group(1)
+    m = re.search(r"roblox\.com/games/(\d+)\S*?[?&]privateServerLinkCode=(\d+)", link, re.IGNORECASE)
+    if m and int(m.group(1)) == ROBLOX_PLACE_ID:
+        return "roblox://placeId=%d&linkCode=%s" % (ROBLOX_PLACE_ID, m.group(2))
+    return None
+
+
+# ---- update check ----------------------------------------------------------------------------
+def version_tuple(text):
+    """(1, 2, 0) from '1.2 (beta)' or 'v1.2-beta'; None when there is no version number in it."""
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    return tuple(int(g or 0) for g in m.groups()) if m else None
+
+
+def github_time(text):
+    try:
+        return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def newer_release(releases, current=VERSION, exe_time=None):
+    """What a user of this copy should download, or None. A release with a higher version, or this version's exe
+    uploaded again after this copy was made (fixes go out under the same version). `releases` is GitHub's list."""
+    cur = version_tuple(current)
+    if cur is None:
+        return None
+    best = None
+    for r in releases if isinstance(releases, list) else []:
+        if not isinstance(r, dict) or r.get("draft"):
+            continue
+        v = version_tuple(r.get("tag_name") or "")
+        exe = next((a for a in r.get("assets") or [] if isinstance(a, dict)
+                    and str(a.get("name", "")).lower().endswith(".exe")), None)
+        if v is None or exe is None:
+            continue
+        uploaded = github_time(exe.get("updated_at"))
+        if v > cur:
+            kind = "new"
+        elif v == cur and exe_time and uploaded and uploaded > exe_time + 600:
+            kind = "fixed"
+        else:
+            continue
+        if best is None or v > best[0]:
+            best = (v, kind, r)
+    if best is None:
+        return None
+    v, kind, r = best
+    url = r.get("html_url") or ""
+    if not url.startswith("https://github.com/%s/" % FEEDBACK_REPO):
+        url = RELEASES_PAGE
+    return {"tag": str(r.get("tag_name")), "kind": kind, "url": url}
+
+
+def fetch_releases(timeout=8):
+    req = urllib.request.Request(RELEASES_API, headers={"User-Agent": "Colossal-Macro", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def this_exe_time():
+    """When this copy of the exe was made (downloaded); None when running from the source."""
+    if not getattr(sys, "frozen", False):
+        return None
+    try:
+        return os.path.getmtime(sys.executable)
+    except OSError:
+        return None
+
+
+# ---- gold / EXP numbers on the end screen ------------------------------------------------------
+_NUM_FIX = str.maketrans({"I": "1", "l": "1", "|": "1", "i": "1", "!": "1", "O": "0", "o": "0", "D": "0", "Q": "0",
+                          "S": "5", "s": "5", "B": "8", "Z": "2", "z": "2"})
+
+
+def parse_reward_number(text):
+    """84633 from '84,633' (the game's font makes 1 look like I); None when it isn't a plain number."""
+    t = re.sub(r"[,.\s]", "", (text or "").strip().translate(_NUM_FIX))
+    return int(t) if re.fullmatch(r"\d{1,10}", t) else None
+
+
+def read_reward_number(crop):
+    """The number on a reward tile (BGR crop of its lower part, 1080p size), or None unless two readings agree."""
+    if crop is None or crop.shape[0] < 4 or crop.shape[1] < 8:
+        return None
+    crop = np.ascontiguousarray(crop).copy()
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    border = ((hsv[:, :, 1] > 90) & (hsv[:, :, 2] > 140)).mean(axis=0) > 0.4
+    crop[:, border] = 20  # the tile's gold border would be read as a 1
+    seen = []
+    for scale in (3.0, 2.5, 3.5):
+        try:
+            lines = bo.ocr_lines(crop, scale=scale)
+        except Exception:
+            lines = []
+        vals = [v for v in (parse_reward_number(w) for t, _ in lines for w in t.split()) if v is not None]
+        if vals:
+            v = max(vals, key=lambda n: len(str(n)))
+            if v in seen:
+                return v
+            seen.append(v)
+    return None
+
+
+def fmt_amount(n):
+    n = int(n or 0)
+    if n >= 1000000000:
+        return "%.2fB" % (n / 1e9)
+    if n >= 1000000:
+        return "%.2fM" % (n / 1e6)
+    return "{:,}".format(n)
+
+
+def frame_changed(a, b):
+    """Two small grey frames differ (more than a few pixels changed by more than a little)?"""
+    if a is None or b is None or a.shape != b.shape:
+        return True
+    return np.count_nonzero(cv2.absdiff(a, b) > 6) > 0.002 * a.size
 
 
 # =============================================================================
@@ -923,6 +1051,10 @@ PICTURES = {
     "female_serum": _pic("Female serum", "Loot", {"normal": "loot_female_serum.png"}, 0.75, _LOOT_HOW),
     "beast_serum": _pic("Beast serum", "Loot", {"normal": "loot_beast_serum.png"}, 0.75, _LOOT_HOW),
     "colossal_serum": _pic("Colossal serum", "Loot", {"normal": "loot_colossal_serum.png"}, 0.75, _LOOT_HOW),
+    "gold": _pic("Gold (reward)", "Loot", {"normal": "reward_gold.png"}, 0.75,
+                 "The gold coin in the OBTAINED row of the end screen. The number under it is read as the gold you got."),
+    "exp": _pic("EXP (reward)", "Loot", {"normal": "reward_exp.png"}, 0.75,
+                "The purple EXP in the OBTAINED row of the end screen. The number under it is read as the EXP you got."),
     "shiki4": _pic("Shiki ability 4 icon", "Shiki", {"normal": "shiki_ability4.png"}, 0.80,
                    "Your ability 4 icon when it is ready. Shiki stops buying time as soon as it shows."),
     "raid_start": _pic("Raid start", "Female Raid", {"normal": "raid_start.png"}, 0.80,
@@ -950,6 +1082,7 @@ PICTURE_GROUPS = ("Detection", "Smart waits", "Results", "Loot", "Shiki", "Femal
 FRAGMENT_KINDS = ("body", "defence", "offence", "support")
 SERUM_KINDS = ("attack_serum", "armor_serum", "female_serum", "beast_serum", "colossal_serum")
 LOOT_KINDS = ("scroll", "vessel") + FRAGMENT_KINDS + SERUM_KINDS
+REWARD_KINDS = ("gold", "exp")  # numbers read off the end screen (added up), not counted like loot
 LOOT_SHORT = {"scroll": "Scrolls", "vessel": "Vessels", "body": "Body", "defence": "Defence", "offence": "Offence",
               "support": "Support", "attack_serum": "Attack", "armor_serum": "Armor", "female_serum": "Female",
               "beast_serum": "Beast", "colossal_serum": "Colossal"}
@@ -1809,6 +1942,7 @@ DEFAULT_FAILSAFE = {"enabled": True, "seconds": 120, "look_down": False, "look_t
                     "look_pixels": 15, "click_x": None, "click_y": None}
 DEFAULT_APP = {"mini_bar": True, "minimize_on_start": True, "focus_roblox": True, "grab_check": True,
                "track_loot": True, "monitor": 0, "stop_runs": 0, "stop_hours": 0.0, "close_roblox_at_end": False,
+               "check_updates": True,
                "theme": "Midnight", "accent": ""}
 THEMES = {  # side = sidebar, field = inputs; accent = the theme's own accent (used when you haven't picked one)
     "Midnight": {"bg": "#0b0d12", "side": "#0e1117", "card": "#141821", "card2": "#1b202b", "hover": "#232937",
@@ -1849,7 +1983,8 @@ RECONNECT_PICTURES = ("disconnect", "select", "play")
 
 
 def new_family_stats():
-    return {"runs": 0, "retries": 0, "completed": 0, "failed": 0, "rescues": 0, "loot": {k: 0 for k in LOOT_KINDS}}
+    return {"runs": 0, "retries": 0, "completed": 0, "failed": 0, "rescues": 0, "gold": 0, "exp": 0,
+            "loot": {k: 0 for k in LOOT_KINDS}}
 
 
 def clean_value(field, raw):
@@ -1888,7 +2023,8 @@ def default_config():
         "failsafe": dict(DEFAULT_FAILSAFE),
         "app": dict(DEFAULT_APP),
         "discord": dict(DEFAULT_DISCORD),
-        "reconnect": {"enabled": False, "spots": {}, "click_delay": 2.5, "play_delay": 0.5},
+        "reconnect": {"enabled": False, "spots": {}, "click_delay": 2.5, "play_delay": 0.5, "private_server": "",
+                      "fail_streak": 3},
         "retry_scale": None,
         "start_scale": None,
         "rage_scale": None,
@@ -1988,7 +2124,8 @@ def load_config():
         cfg["failsafe"]["click_x"], cfg["failsafe"]["click_y"] = fs["click_x"], fs["click_y"]
 
     app = saved.get("app") or {}
-    for name in ("mini_bar", "minimize_on_start", "focus_roblox", "grab_check", "track_loot", "close_roblox_at_end"):
+    for name in ("mini_bar", "minimize_on_start", "focus_roblox", "grab_check", "track_loot", "close_roblox_at_end",
+                 "check_updates"):
         if isinstance(app.get(name), bool):
             cfg["app"][name] = app[name]
     if isinstance(app.get("stop_runs"), int) and not isinstance(app.get("stop_runs"), bool) and 0 <= app["stop_runs"] <= 100000:
@@ -2028,6 +2165,12 @@ def load_config():
                 cfg["reconnect"][name] = v
         except (TypeError, ValueError):
             pass
+    ps = rc.get("private_server")
+    if isinstance(ps, str) and len(ps) <= 400 and (not ps.strip() or private_server_deeplink(ps)):
+        cfg["reconnect"]["private_server"] = ps.strip()
+    fsk = rc.get("fail_streak")
+    if isinstance(fsk, int) and not isinstance(fsk, bool) and 0 <= fsk <= 50:
+        cfg["reconnect"]["fail_streak"] = fsk
 
     cfg["optimiser"] = load_optimiser(saved.get("optimiser"))
     for name in ("start_scale", "rage_scale"):
@@ -2041,7 +2184,7 @@ def load_config():
     st = saved.get("stats") or {}
     for fam in ("missions", "raids"):
         src = st.get(fam) or {}
-        for name in ("runs", "retries", "completed", "failed", "rescues"):
+        for name in ("runs", "retries", "completed", "failed", "rescues", "gold", "exp"):
             try:
                 cfg["stats"][fam][name] = max(0, int(src.get(name, 0)))
             except (TypeError, ValueError):
@@ -2392,6 +2535,8 @@ RECONNECT_FIRST_DELAY = 2.0
 RECONNECT_RESCUE_LIMIT = 120.0
 RECONNECT_IMAGE_TIMEOUT = 120.0
 RECONNECT_MAX_ATTEMPTS = 3
+FREEZE_SECONDS = 120.0          # the screen hasn't changed this long mid-session = Roblox froze or closed
+FREEZE_CHECK_EVERY = 5.0
 
 
 class StopMacro(Exception):
@@ -2467,8 +2612,14 @@ class Engine:
         self.skip_thread = None
         self.reconnect_on = False
         self.reconnecting = False
-        self.rc_request = False
+        self.rc_request = False     # True (the !reconnect command) or the reason to rejoin
         self.rc_next = 0.0
+        self.fail_streak = 0        # failed missions in a row
+        self.freeze_watch = False   # on from the first mission: rejoin when the screen stops changing
+        self.freeze_ref = None
+        self.freeze_since = 0.0
+        self.freeze_next = 0.0
+        self.freeze_told = False
         self.run_steps = []
         self.smart_warned = False
         self.human_bar = None       # the ability 2 slot at the mission start (auto-learn checks against it)
@@ -2566,6 +2717,10 @@ class Engine:
         self.paused = False
         self.manual_start = False
         self.rc_request = False
+        self.fail_streak = 0
+        self.freeze_watch = False
+        self.freeze_ref = None
+        self.freeze_told = False
         self.routine = self.cfg["routine"]
         self.raid_mode = self.routine == "Female Raid"
         self.session = self._new_session()
@@ -2640,6 +2795,7 @@ class Engine:
             if self.mission_t0 is not None:
                 self.mission_t0 += paused_for  # paused time doesn't count toward the failsafe
             self.set_status(prev)
+            self.freeze_ref = None  # paused time doesn't count as a frozen screen
             self.log("Resumed")
         if cursor_pos() == (0, 0):
             self.log("Mouse is in the top-left corner - emergency stop")
@@ -2647,14 +2803,18 @@ class Engine:
         now = time.time()
         if self.reconnect_on and not self.reconnecting:
             if self.rc_request:
+                reason = self.rc_request if isinstance(self.rc_request, str) else "the !reconnect command was used"
                 self.rc_request = False
-                raise Disconnected("the !reconnect command was used")
+                raise Disconnected(reason)
             if self.rescuing and self.rescue_t0 and now - self.rescue_t0 > RECONNECT_RESCUE_LIMIT:
                 raise Disconnected("the failsafe has been running for %g minutes" % (RECONNECT_RESCUE_LIMIT / 60))
             if now >= self.rc_next:
                 self.rc_next = now + RECONNECT_CHECK_INTERVAL
                 if self.det.look("disconnect") is not None:
                     raise Disconnected("the Disconnected message was seen")
+        if self.freeze_watch and not self.reconnecting and now >= self.freeze_next:
+            self.freeze_next = now + FREEZE_CHECK_EVERY
+            self.check_frozen(now)
         if not scan:
             return paused_for
         if (not self.raid_mode and self.cfg["failsafe"]["enabled"] and not self.rescuing
@@ -2666,6 +2826,29 @@ class Engine:
         if time.time() - self.last_scan >= interval:
             self.scan_for_retry()
         return paused_for
+
+    def check_frozen(self, now):
+        """Roblox froze or closed mid-session: the screen (below the status bar) stays exactly the same."""
+        shot = self.det.grab() if self.det is not None else None
+        if shot is None:
+            return  # no picture (black screen): not proof of anything
+        g = cv2.cvtColor(shot.small[:, :, :3], cv2.COLOR_BGR2GRAY)
+        g = cv2.resize(g[int(g.shape[0] * 0.08):], (96, 50), interpolation=cv2.INTER_AREA)
+        if self.freeze_ref is None or frame_changed(self.freeze_ref, g):
+            self.freeze_ref, self.freeze_since, self.freeze_told = g, now, False
+            return
+        if now - self.freeze_since < FREEZE_SECONDS:
+            return
+        mins = "%g minutes" % (FREEZE_SECONDS / 60.0)
+        if self.reconnect_on:
+            self.freeze_ref = None
+            raise Disconnected("the game screen hasn't changed for %s (frozen or closed)" % mins)
+        if not self.freeze_told:
+            self.freeze_told = True
+            self.log("The game screen hasn't changed for %s - Roblox looks frozen or closed. Turn on auto-reconnect "
+                     "(Settings > Reconnect) to rejoin by itself." % mins)
+            self.notify("The game screen hasn't changed for %s - Roblox looks frozen or closed." % mins, ping=True,
+                        kind="notify_error")
 
     def wait(self, seconds, scan=True):
         end = time.time() + max(0.0, seconds)
@@ -2918,6 +3101,8 @@ class Engine:
 
     def begin_run(self):
         self.mission_t0 = time.time()
+        if not self.freeze_watch:
+            self.freeze_watch, self.freeze_ref = True, None  # from the first mission on (not while you set up)
         self.run_steps = []
         self.rescued = False
         self.learn_pending = None
@@ -3720,6 +3905,82 @@ class Engine:
                 result = res
         return result, found
 
+    def read_rewards(self, shot):
+        """{'gold': n, 'exp': n} read off the end screen's OBTAINED row: the coin / purple EXP tile is found, then
+        the number under it is read (only counted when two readings agree)."""
+        out = {}
+        if shot is None or not bo.ocr_available():
+            return out
+        scales = self.det.end_scales()
+        for kind in REWARD_KINDS:
+            m = self.find_in_colour(kind, shot, scales, self.det.band(REWARD_KINDS, 1.5, 3.5))
+            if m is None:
+                continue
+            k = self.det.scale * m.scale  # screen pixels per 1080p pixel
+            h, w = shot.raw.shape[:2]
+            x0, x1 = max(0, int(m.cx - 35 * k)), min(w, int(m.cx + 35 * k))
+            y0, y1 = max(0, int(m.cy + 16 * k)), min(h, int(m.cy + 37 * k))
+            crop = shot.raw[y0:y1, x0:x1, :3] if x1 > x0 and y1 > y0 else None
+            if crop is not None and abs(k - 1.0) > 0.05:  # read it at the size the game draws it at 1080p
+                crop = cv2.resize(crop, None, fx=1.0 / k, fy=1.0 / k, interpolation=cv2.INTER_CUBIC)
+            n = read_reward_number(crop)
+            if n is not None:
+                out[kind] = n
+        return out
+
+    def find_in_colour(self, kind, shot, scales, rows=None, tries=4):
+        """The best match of `kind` that is also the right colour (the blue EXP looks like the purple one in grey),
+        as a Match, or None. Looks at up to `tries` spots per size, best first."""
+        if not self.det.has(kind):
+            return None
+        th = self.det.threshold(kind)
+        img = shot.raw[:, :, :3]
+        y_off = 0
+        if rows:
+            y_off = max(0, int(rows[0]))
+            img = img[y_off:max(y_off + 1, int(rows[1]))]
+        best = None
+        for sc in scales:
+            for t in self.det.tpls(kind, sc):
+                if img.shape[0] < t.h or img.shape[1] < t.w:
+                    continue
+                res = cv2.matchTemplate(np.ascontiguousarray(img), t.full, cv2.TM_CCOEFF_NORMED)
+                cv2.patchNaNs(res, -1.0)
+                for _ in range(tries):
+                    _, score, _, (x, y) = cv2.minMaxLoc(res)
+                    if score < th:
+                        break
+                    res[max(0, y - t.h // 2):y + t.h // 2 + 1, max(0, x - t.w // 2):x + t.w // 2 + 1] = -1.0
+                    if not colour_match(t.full, np.ascontiguousarray(img[y:y + t.h, x:x + t.w])):
+                        continue
+                    if best is None or score > best.score:
+                        best = Match(x + t.w / 2.0, y + y_off + t.h / 2.0, score, t.w, t.h, sc)
+                    break
+        if best is not None:
+            self.det.hints[kind] = (best.scale, best.cx - best.w / 2.0, best.cy - best.h / 2.0)
+        return best
+
+    def note_result_streak(self, result):
+        """Failed missions in a row: rejoin (auto-reconnect on) or tell you, once the streak is long enough."""
+        if result == "completed":
+            self.fail_streak = 0
+            return
+        if result != "failed":
+            return
+        self.fail_streak += 1
+        limit = self.cfg["reconnect"].get("fail_streak", 0)
+        if not limit or self.fail_streak < limit:
+            return
+        word = "raids" if self.raid_mode else "missions"
+        self.fail_streak = 0
+        if self.reconnect_on:
+            self.rc_request = "%d %s failed in a row" % (limit, word)
+        else:
+            self.log("%d %s failed in a row - turn on auto-reconnect (Settings > Reconnect) to rejoin by itself"
+                     % (limit, word))
+            self.notify("%d %s failed in a row - please check the game." % (limit, word), ping=True,
+                        kind="notify_error")
+
     def save_end_screen(self, shot):
         """Keep the end screen whose result wasn't recognised, to capture the result picture from later."""
         if shot is None:
@@ -3834,10 +4095,27 @@ class Engine:
                 self.cfg["stats"][self.family]["loot"][kind] += 1
             self.log("Loot: %s" % (", ".join("%s (%.2f)" % (loot_text({k: 1}), found[k]) for k in LOOT_KINDS
                                              if k in found) or "nothing"))
+            for shot in ([frames[-1]] if frames else []) + [first]:
+                try:
+                    rewards = self.read_rewards(shot)
+                except Exception as e:
+                    rewards = {}
+                    self.log("Could not read gold / EXP (%s: %s)" % (type(e).__name__, e))
+                if rewards:
+                    break
+            for kind, n in rewards.items():
+                self.session[kind] += n
+                self.cfg["stats"][self.family][kind] += n
+            if rewards:
+                self.log("Rewards: %s" % ", ".join("%s +%s" % ({"gold": "Gold", "exp": "EXP"}[k], "{:,}".format(rewards[k]))
+                                                  for k in REWARD_KINDS if k in rewards))
+            self.note_result_streak(result)
             self.stats_changed()
             # Every end screen is kept (the newest one, where late loot has faded in): Settings > Pictures >
             # 'End screen' captures loot / result pictures from it, and it shows what the macro saw.
             self.save_end_screen(frames[-1] if frames else first)
+        if not track:
+            rewards = {}
         png = self.end_screen_png(first) if want_png else None
         frames = first = None
         if length and not was_rescued:
@@ -3863,7 +4141,7 @@ class Engine:
         except Exception as e:
             self.log("Could not write runs.csv (%s)" % e)
         self.finder_after_run(length, was_rescued, result)
-        self.notify(embed=self.mission_embed(result, found, length, was_rescued, new_best), png=png,
+        self.notify(embed=self.mission_embed(result, found, length, was_rescued, new_best, rewards), png=png,
                     kind="notify_mission")
         if stop_reason:
             self.end_session(stop_reason)
@@ -3892,7 +4170,7 @@ class Engine:
                 break
             time.sleep(0.2)
 
-    def mission_embed(self, result, found, length, rescued, new_best=False):
+    def mission_embed(self, result, found, length, rescued, new_best=False, rewards=None):
         st = self.cfg["stats"][self.family]
         word = "Raid" if self.raid_mode else "Mission"
         head = {"completed": "Completed", "failed": "Failed"}.get(result, "Result not detected")
@@ -3912,9 +4190,18 @@ class Engine:
             {"name": "Run time", "value": "`%s`" % run, "inline": True},
             {"name": "Routine", "value": self.routine, "inline": True},
         ]
+        if self.session["gold"] or self.session["exp"]:
+            hours = max(1.0, time.time() - self.session["start"] - self.session["paused"]) / 3600.0 \
+                if self.session["start"] else 1.0
+            fields.append({"name": "Gold / EXP this session", "inline": False,
+                           "value": "%s gold (%s/h)  \u00b7  %s EXP (%s/h)" % (
+                               fmt_amount(self.session["gold"]), fmt_amount(self.session["gold"] / hours),
+                               fmt_amount(self.session["exp"]), fmt_amount(self.session["exp"] / hours))})
+        got = "".join("  \u00b7  **%s** +%s" % ({"gold": "Gold", "exp": "EXP"}[k], "{:,}".format(rewards[k]))
+                      for k in REWARD_KINDS if rewards and k in rewards)
         return {"author": {"name": "%s %s" % (APP_NAME, VERSION)},
                 "title": "%s #%d  -  %s" % (word, st["runs"], head),
-                "description": "**Loot:** %s" % loot_text(found),
+                "description": "**Loot:** %s%s" % (loot_text(found), got),
                 "color": {"completed": COLOR_GOOD, "failed": COLOR_BAD}.get(result, COLOR_NEUTRAL),
                 "fields": fields,
                 "footer": {"text": APP_NAME},
@@ -3974,7 +4261,7 @@ class Engine:
             self.click_spot(x, y)
         return True
 
-    def reconnect_launch(self, reason):
+    def reconnect_launch(self, reason, public=False):
         self.rescuing = False
         self.rescue_t0 = None
         self.mission_t0 = None
@@ -3988,9 +4275,11 @@ class Engine:
         close_roblox()
         self.wait(RECONNECT_CLOSE_WAIT, scan=False)
         self.show("Reconnecting", "Launching the game")
-        self.log("Launching roblox://placeId=%d" % ROBLOX_PLACE_ID)
+        self.freeze_watch, self.freeze_ref = False, None  # watched again once the next mission starts
+        link = None if public else private_server_deeplink(self.cfg["reconnect"].get("private_server"))
+        self.log("Launching your private server" if link else "Launching roblox://placeId=%d" % ROBLOX_PLACE_ID)
         try:
-            launch_roblox_game()
+            launch_roblox_game(link)
         except Exception as e:
             self.log("Reconnect: could not launch Roblox (%s)" % e)
         end = time.time() + RECONNECT_LOAD_WAIT
@@ -4008,8 +4297,12 @@ class Engine:
         self.reconnecting = True
         try:
             self.notify("Rejoining the game (%s)..." % reason, ping=True, kind="notify_reconnect")
+            private = bool(private_server_deeplink(self.cfg["reconnect"].get("private_server")))
             for attempt in range(1, RECONNECT_MAX_ATTEMPTS + 1):
-                self.reconnect_launch(reason)
+                public = private and attempt == RECONNECT_MAX_ATTEMPTS > 1
+                if public:
+                    self.log("Last try: a public server instead of your private server")
+                self.reconnect_launch(reason, public)
                 self.log("Game launched - clicking through %d spots" % len(self.reconnect_steps()))
                 if self.reconnect_clicks():
                     self.log("Rejoin done - waiting for the next %s" % ("raid" if self.raid_mode else "mission"))
@@ -5385,15 +5678,32 @@ class SettingsWindow:
         self.pages["Reconnect"] = page
         inner = page.inner
         rc = self.cfg["reconnect"]
-        self.page_title(inner, "Reconnect", "On Roblox's Disconnected message, a 2 minute failsafe, or the bot's "
-                                            "!reconnect: Roblox is closed, AOTR is launched again and the spots below "
-                                            "are clicked in order. Then the macro waits for the next mission as usual.")
+        self.page_title(inner, "Reconnect", "On Roblox's Disconnected message, a frozen game, too many failed runs in a "
+                                            "row, a 2 minute failsafe, or the bot's !reconnect: Roblox is closed, AOTR "
+                                            "is launched again and the spots below are clicked in order. Then the macro "
+                                            "waits for the next mission as usual.")
         sec = self.section(inner, "Auto-reconnect")
         self.rc_enabled = tk.BooleanVar(value=rc["enabled"])
         self.switch(sec, "Auto-reconnect on", self.rc_enabled, command=self.refresh_reconnect_status)
         self.rc_status = label(sec, "", 9, MUTED, wraplength=px(500), justify="left")
         self.rc_status.pack(anchor="w", pady=(px(4), 0))
         Btn(sec, "Rejoin now (test)", self.reconnect_test).pack(anchor="w", pady=(px(10), 0))
+
+        ps = self.section(inner, "Private server (optional)",
+                          "Rejoin your private server instead of a public one. In Roblox: AOTR > Servers > your private "
+                          "server > Copy link, and paste it here. Empty = a public server. If 2 tries fail, the last "
+                          "try uses a public server.")
+        self.rc_private = entry(ps, 48)
+        self.rc_private.insert(0, rc.get("private_server", ""))
+        self.rc_private.pack(fill="x", ipady=px(4))
+        st = self.section(inner, "Rejoin when stuck",
+                          "Also rejoins when the game screen hasn't changed for 2 minutes during a session (Roblox "
+                          "froze or closed). With auto-reconnect off, the macro only tells you (activity log and "
+                          "Discord).")
+        right = self.row(st, "Rejoin after this many failed in a row (0 = never)")
+        self.rc_streak = entry(right, 6)
+        self.rc_streak.insert(0, str(rc.get("fail_streak", 3)))
+        self.rc_streak.pack(side="right", ipady=px(3))
 
         pics = self.section(inner, "Pictures", "Capture each one while it is on screen.")
         for key in RECONNECT_PICTURES:
@@ -5494,10 +5804,21 @@ class SettingsWindow:
         self.mon_var = tk.StringVar(value=names[idx])
         Dropdown(sec2, self.mon_var, names).pack(anchor="w")
         self.mon_names = names
+        secu = self.section(inner, "Updates", "Fixes often go out under the same version, so this also spots a "
+                                              "newer download of the version you have.")
+        v = tk.BooleanVar(value=a.get("check_updates", True))
+        self.switch(secu, "Tell me when a new version is out (checks GitHub when the app opens)", v)
+        self.app_vars["check_updates"] = v
+        Btn(secu, "Check now", self.check_updates_now).pack(anchor="w", pady=(px(6), 0))
         sec3 = self.section(inner, "Stats", "All-time counters (runs, results, loot) for missions and raids.")
         Btn(sec3, "Reset all-time stats", self.reset_stats, "danger").pack(anchor="w")
         sec4 = self.section(inner, "Files", "Settings, your pictures and the last session log are in:\n" + DATA_DIR)
         Btn(sec4, "Open folder", lambda: (os.makedirs(DATA_DIR, exist_ok=True), os.startfile(DATA_DIR))).pack(anchor="w")
+
+    def check_updates_now(self):
+        self.app.check_updates(manual=True)
+        self.note("Checking GitHub - the answer shows in the Activity log (and a button at the top if there's an update)",
+                  GOOD)
 
     def reset_stats(self):
         if messagebox.askyesno(APP_NAME, "Reset all-time stats for missions and raids? This can't be undone.", parent=self.top):
@@ -5545,6 +5866,19 @@ class SettingsWindow:
             self.show_page("Reconnect")
             self.note("Reconnect delays must be 0-60 seconds", BAD)
             return
+        private = self.rc_private.get().strip()
+        if private and not private_server_deeplink(private):
+            self.show_page("Reconnect")
+            self.note("That isn't an AOTR private server link (Servers > your server > Copy link)", BAD)
+            return
+        try:
+            fail_streak = int(self.rc_streak.get().strip() or "0")
+            if not 0 <= fail_streak <= 50:
+                raise ValueError
+        except ValueError:
+            self.show_page("Reconnect")
+            self.note("Failed in a row: a whole number 0-50 (0 = never)", BAD)
+            return
         try:
             stop_runs = int(self.lim_runs.get().strip() or "0")
             stop_hours = float(self.lim_hours.get().strip() or "0")
@@ -5573,7 +5907,8 @@ class SettingsWindow:
                                      "click_x": pt[0] if pt else None, "click_y": pt[1] if pt else None})
         self.cfg["discord"].update(dc)
         self.cfg["reconnect"].update({"enabled": self.rc_enabled.get(), "spots": dict(self.rc_spots),
-                                      "click_delay": click_delay, "play_delay": play_delay})
+                                      "click_delay": click_delay, "play_delay": play_delay,
+                                      "private_server": private, "fail_streak": fail_streak})
         for name, v in self.app_vars.items():
             self.cfg["app"][name] = v.get()
         self.cfg["app"].update({"stop_runs": stop_runs, "stop_hours": stop_hours,
@@ -6104,6 +6439,7 @@ A quick tour: where everything is, how to read the Guide, and what we recommend.
 
 ## Settings
 - Keybinds: the keys the macro presses - make them match your game. The Start / Pause / Stop hotkeys are here too.
+- Reconnect: auto-rejoin on a disconnect, a frozen game or too many failed runs in a row - your private server if you paste its link. App > Updates: a button at the top when a new version (or a fixed exe) is out.
 - Timings: every wait and spam time, one page per routine. "Load speed preset" makes it faster, "Load defaults" puts it back. The Speed finder (Blood Awakening) finds shorter dash and strafe times by itself.
 - Pictures: what the macro looks for on the screen. "Test detection now" shows what it can see. If something isn't seen, press Capture (or End screen, for results and loot) and drag a box around it.
 - Failsafe: what happens when a mission gets stuck. Discord: messages, the stats graph and bot commands. Reconnect: rejoins the game after a disconnect. App: your screen, session limits (stop after X runs or hours) and loot tracking.
@@ -6688,6 +7024,8 @@ class App:
         present(self.root)
         self.discord.restart_bot()
         threading.Thread(target=self.hotkey_loop, name="hotkeys", daemon=True).start()
+        if self.cfg["app"].get("check_updates", True):
+            self.root.after(3000, self.check_updates)
         self.root.after(50, self.poll)
         self.root.after(1000, self.tick_clock)
         self.root.after(90, self.breathe)
@@ -6748,6 +7086,9 @@ class App:
         self.subtitle.pack(anchor="w")
         self.pill = Pill(top)
         self.pill.pack(side="right")
+        self.update_btn = Btn(top, "Update", self.open_update, "primary", padx=px(14), pady=px(7),
+                              font=(FONT_SEMI, 9), radius=px(9))
+        self.update_info = None
         self.routine_var = tk.StringVar(value=self.cfg["routine"])
         self.routine_seg = Dropdown(top, self.routine_var, ROUTINES, command=self.on_routine)
         self.routine_seg.pack(side="right", padx=(0, px(10)))
@@ -6893,6 +7234,17 @@ class App:
             name.pack(anchor="w")
             self.loot_lbls[kind] = (name, v)
         tk.Frame(loot, bg=EDGE, height=1).pack(fill="x", padx=px(24), pady=(px(2), px(16)))
+        rgrid = tk.Frame(loot, bg=CARD)
+        rgrid.pack(fill="x", padx=px(24), pady=(0, px(16)))
+        for i, (key, name) in enumerate((("gold", "Gold"), ("gold_hour", "Gold / hour"), ("exp", "EXP"),
+                                         ("exp_hour", "EXP / hour"))):
+            cell = tk.Frame(rgrid, bg=CARD)
+            cell.grid(row=0, column=i, sticky="w")
+            rgrid.grid_columnconfigure(i, weight=1)
+            v = label(cell, "-", 16, TEXT, True)
+            v.pack(anchor="w")
+            label(cell, name.upper(), 7, DIM, True).pack(anchor="w")
+            self.stat_lbls[key] = v
         sgrid = tk.Frame(loot, bg=CARD)
         sgrid.pack(fill="x", padx=px(24), pady=(0, px(20)))
         for i, (key, name) in enumerate((("completed", "Completed"), ("failed", "Failed"), ("session", "Session"),
@@ -7711,8 +8063,13 @@ class App:
             self.stat_lbls["session"].configure(text=fmt_dur(time.time() - s["start"]))
             self.stat_lbls["hour"].configure(text=("%.1f" % (s["retries"] * 3600.0 / elapsed)) if s["retries"] else "-")
         else:
+            elapsed = None
             self.stat_lbls["session"].configure(text="-")
             self.stat_lbls["hour"].configure(text="-")
+        for kind in REWARD_KINDS:
+            self.stat_lbls[kind].configure(text=fmt_amount(s[kind]) if s[kind] else "-")
+            self.stat_lbls[kind + "_hour"].configure(
+                text=fmt_amount(s[kind] * 3600.0 / elapsed) if s[kind] and elapsed and elapsed >= 60 else "-")
         main = "vessel" if raid else "scroll"
         self.loot_lbls["main"][1].configure(text=str(s["loot"][main]))
         for kind in FRAGMENT_KINDS + SERUM_KINDS:
@@ -7723,7 +8080,9 @@ class App:
                 self.total_lbls[(fam, key)].configure(text=str(st[key]))
             fmain = "vessel" if fam == "raids" else "scroll"
             parts = ["%s %d" % (LOOT_SHORT[k], st["loot"][k]) for k in (fmain,) + FRAGMENT_KINDS + SERUM_KINDS if st["loot"][k]]
-            self.total_lbls[(fam, "loot")].configure(text="Loot: " + (", ".join(parts) if parts else "none yet"))
+            earned = "".join("   \u00b7   %s %s" % (n, fmt_amount(st[k])) for k, n in (("gold", "Gold"), ("exp", "EXP"))
+                             if st[k])
+            self.total_lbls[(fam, "loot")].configure(text="Loot: " + (", ".join(parts) if parts else "none yet") + earned)
             names = ("Female Raid",) if fam == "raids" else ("Blood Awakening", "Shiki", "Universal")
             bests = self.cfg["stats"].get("best", {})
             self.total_lbls[(fam, "best")].configure(
@@ -7824,8 +8183,10 @@ class App:
             main = "vessel" if fam == "raids" else "scroll"
             loot = ", ".join("%s %d" % (LOOT_SHORT[k], st["loot"][k]) for k in (main,) + FRAGMENT_KINDS + SERUM_KINDS
                              if st["loot"][k])
-            lines.append("%s (all time): %d started, %d done, %d completed, %d failed, %d failsafes. Loot: %s"
-                         % (word, st["runs"], st["retries"], st["completed"], st["failed"], st["rescues"], loot or "none"))
+            lines.append("%s (all time): %d started, %d done, %d completed, %d failed, %d failsafes. Loot: %s%s"
+                         % (word, st["runs"], st["retries"], st["completed"], st["failed"], st["rescues"], loot or "none",
+                            ". Gold %s, EXP %s" % (fmt_amount(st["gold"]), fmt_amount(st["exp"]))
+                            if st["gold"] or st["exp"] else ""))
         s = self.engine.session
         if s["start"]:
             lines.append("This session: %d done in %s" % (s["retries"], fmt_dur(time.time() - s["start"])))
@@ -7946,6 +8307,42 @@ class App:
 
     def open_feedback(self):
         FeedbackWindow(self)
+
+    def check_updates(self, manual=False):
+        """Ask GitHub for the newest release in the background; the answer comes back through the queue."""
+        def work():
+            try:
+                info = newer_release(fetch_releases(), VERSION, this_exe_time())
+                self.q.put(("update", info, manual, None))
+            except Exception as e:
+                self.q.put(("update", None, manual, "%s" % type(e).__name__))
+        threading.Thread(target=work, name="update-check", daemon=True).start()
+
+    def show_update(self, info, manual, error):
+        if error:
+            if manual:
+                self.add_log("Update check: couldn't reach GitHub (%s)" % error)
+            return
+        if not info:
+            if manual:
+                self.add_log("Update check: you have the newest version")
+            return
+        self.update_info = info
+        if info["kind"] == "new":
+            text, line = "Update to %s" % info["tag"], "A new version is out: %s" % info["tag"]
+        else:
+            text, line = "Get the fixed exe", "A fixed %s exe is out (uploaded after your copy)" % info["tag"]
+        self.update_btn.set_text(text)
+        if not self.update_btn.winfo_ismapped():
+            self.update_btn.pack(side="right", padx=(0, px(10)), before=self.routine_seg)
+        self.add_log("%s - press '%s' at the top to download it" % (line, text))
+
+    def open_update(self):
+        url = (self.update_info or {}).get("url") or RELEASES_PAGE
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
 
     def open_discord(self):
         """Opens the Colossal Macro Discord invite in the browser (help, updates, support tickets)."""
@@ -8109,6 +8506,8 @@ class App:
                     self.mini.update()
                 elif kind == "opt_done":
                     self.scan_done(msg[1])
+                elif kind == "update":
+                    self.show_update(msg[1], msg[2], msg[3])
                 elif kind == "bot":
                     self.on_bot_command(msg[1])
                 elif kind == "run":
@@ -8247,6 +8646,22 @@ def selftest(out_path):
             ok("screen reading reads a perk name and level", False, "%s: %s" % (type(e).__name__, e))
         ok("build page for every routine", set(ROUTINES) <= set(BUILDS) and all(
             os.path.isfile(resource_path("assets", "layouts", BUILDS[r]["layout"] + ".png")) for r in BUILDS))
+        rel = [{"tag_name": "v1.2-beta", "html_url": "https://github.com/%s/releases/tag/v1.2-beta" % FEEDBACK_REPO,
+                "assets": [{"name": "Colossal-Macro-v1.2-beta.exe", "updated_at": "2026-11-24T11:34:35Z"}]}]
+        t_old, t_new = github_time("2026-11-20T00:00:00Z"), github_time("2026-12-01T00:00:00Z")
+        ok("update check: newer version, re-uploaded exe, nothing new",
+           newer_release(rel, "1.1 (beta)")["kind"] == "new" and newer_release(rel, "1.2 (beta)", t_old)["kind"] == "fixed"
+           and newer_release(rel, "1.2 (beta)", t_new) is None and newer_release(rel, "1.3 (beta)") is None)
+        ok("private server links: share link, old link, other game, junk",
+           private_server_deeplink("https://www.roblox.com/share?code=ab12CD&type=Server")
+           == "roblox://navigation/share_links?code=ab12CD&type=Server"
+           and private_server_deeplink("https://www.roblox.com/games/13379208636/AOTR?privateServerLinkCode=987")
+           == "roblox://placeId=13379208636&linkCode=987"
+           and private_server_deeplink("https://www.roblox.com/games/1/x?privateServerLinkCode=987") is None
+           and private_server_deeplink("hello") is None)
+        ok("reward numbers: 84,633 / I76 / 515,334 / junk",
+           [parse_reward_number(t) for t in ("84,633", "I76", "515,334", "EXP", "")] == [84633, 176, 515334, None, None])
+        ok("gold / EXP pictures load", app.cfg is not None and all(load_picture(k, 1.0)[0] for k in REWARD_KINDS))
         fw = FeedbackWindow(app)
         log = ["12:00:%02d  line %d" % (i % 60, i) for i in range(400)] + ["12:01:00  Settings folder: %s" % DATA_DIR]
         url, n = feedback_issue_url("Next mission not found\nafter retry", "tester", fw.info(), log)

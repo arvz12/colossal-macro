@@ -117,6 +117,7 @@ For every routine avoid the perks Adaptation, Tatsujin and Wings of Freedom, and
 ## Loot and win/loss tracking
 On every end screen the macro reads whether the run was Completed or Failed and which loot icons show (scrolls or vessels, body / defence / offence / support fragments, serums). The main window shows this session and the all-time totals; Settings > App can reset them.
 - Each loot icon on the end screen counts as one.
+- Gold and EXP: the numbers under the gold coin and the purple EXP in the OBTAINED row are read (Windows' text recognition) and added up - the Loot page shows this session's gold and EXP and how much that is per hour, the Discord message shows what each run gave. A number only counts when it was read the same way twice.
 - If your end screen is a bit bigger or smaller than 1080p (the macro learns this from the size the RETRY button was found at), the result title and loot are looked for at that size too.
 - Completed / Failed never counted? When a result can't be read, the macro saves that end screen (last_end_screen.png) and after 3 in a row the log tells you. Then: Settings > Pictures > Results > "End screen" next to Completed (or Failed) - your last end screen opens full screen, and you drag a box around the title. No rush to switch to Roblox. The same "End screen" button is there for loot pictures.
 - There is no built-in picture for the Attack serum: capture one in Settings > Pictures (on an end screen that shows it) to count it.
@@ -132,10 +133,15 @@ Settings > Discord. Choose Webhook (messages only) or Bot (messages + commands).
 - Press "Send test message" to check it works. The bot token is saved in config.json on your PC - don't share that file.
 
 ## Auto-reconnect
-Settings > Reconnect. When Roblox shows its Disconnected message, the failsafe has been running for 2 minutes, or the bot gets !reconnect, the macro closes Roblox, launches AOTR again and clicks through the lobby by itself. One-time setup:
+Settings > Reconnect. When Roblox shows its Disconnected message, the game screen hasn't changed for 2 minutes (Roblox froze or closed), 3 runs failed in a row (change it under Rejoin when stuck; 0 = never), the failsafe has been running for 2 minutes, or the bot gets !reconnect, the macro closes Roblox, launches AOTR again and clicks through the lobby by itself. One-time setup:
 1. Capture 3 pictures: the Disconnected message, something that only shows once the game has loaded (like the slot Select button), and the Play button in the lobby.
 2. Pick the click spots: Pick a slot, Click play, Choose lobby, Click play (lobby), then for Missions: Click missions, Pick outskirts, Create, Play (and for Raids: Click Raids, Pick female raid, Create, Play).
 3. Turn it on, Save, then Stop and Start the macro. The status line tells you what's still missing. "Rejoin now (test)" tries it while the macro runs.
+- Private server: paste your private server link (AOTR > Servers > your private server > Copy link) under Private server and every rejoin goes there. If 2 tries fail, the last try uses a public server. Your link stays on your PC (it isn't put in the log).
+- With auto-reconnect off, a frozen game or a failed streak is only reported (activity log and Discord).
+
+## Updates
+When the app opens it asks GitHub whether a newer version is out - or a fixed exe of the version you have (fixes often go out under the same version). If so, a button shows at the top of the window; it opens the download page. Nothing is downloaded by itself. Turn it off or "Check now" in Settings > App > Updates.
 
 ## If something doesn't work
 - Mission never starts: the macro can't see your ability 2 icon. Go to Settings > Pictures, press Capture next to "Mission start icon", switch to Roblox within 3 seconds (in a mission, human form) and drag a box around the yellow speedometer icon.
