@@ -1,4 +1,4 @@
-# Colossal Macro - v1.2 (beta)
+# Colossal Macro - v1.3 (beta)
 
 Grind macro for **Attack on Titan Revolution** (Roblox), built for Colossal users. Windows app (one `.exe`, nothing to install).
 
@@ -8,7 +8,7 @@ Grind macro for **Attack on Titan Revolution** (Roblox), built for Colossal user
 
 ## What it does
 - **Build optimiser:** pick Shifter, Thunder Spear or ODM - it reads your perks and memories off the game's menus and shows the best build you can equip, slot by slot, plus the 3 upgrades that would make it strongest.
-- Routines: Blood Awakening (Colossal), Shiki, Universal (thunder spears), Female Raid.
+- Routines: Blood Awakening (Colossal), Shiki, Universal (thunder spears), Female Raid - and **Custom**: record one mission of your own and the macro plays it back every mission (with retry, loot, Discord, failsafe and reconnect).
 - Smart waits: sees when you're shifted and when the shifted ability 4 has gone off, instead of fixed waits.
 - Speed finder: tests shorter dash / strafe times and keeps only what is really faster.
 - Reads the result and loot on every end screen; stats, run history, per-step times and an analytics page.

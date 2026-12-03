@@ -44,7 +44,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageGrab, ImageTk
 import build_optimiser as bo
 
 APP_NAME = "Colossal Macro"
-VERSION = "1.2 (beta)"
+VERSION = "1.3 (beta)"
 ROBLOX_PLACE_ID = 13379208636  # Attack on Titan Revolution
 
 
@@ -264,6 +264,26 @@ def mouse_wheel(notches):
     _send([inp])
 
 
+_BUTTON_FLAGS = {"left": (0x0002, 0x0004, 0), "right": (0x0008, 0x0010, 0), "middle": (0x0020, 0x0040, 0),
+                 "x1": (0x0080, 0x0100, 1), "x2": (0x0080, 0x0100, 2)}
+
+
+def mouse_button_named(which, down):
+    d, u, data = _BUTTON_FLAGS[which]
+    inp = INPUT()
+    inp.type = INPUT_MOUSE
+    inp.mi = MOUSEINPUT(0, 0, data, d if down else u, 0, 0)
+    _send([inp])
+
+
+def mouse_wheel_raw(delta):
+    """Scroll by the wheel's own units (120 = one notch)."""
+    inp = INPUT()
+    inp.type = INPUT_MOUSE
+    inp.mi = MOUSEINPUT(0, 0, ctypes.c_uint32(int(delta)).value, MOUSEEVENTF_WHEEL, 0, 0)
+    _send([inp])
+
+
 def cursor_pos():
     pt = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(pt))
@@ -330,6 +350,372 @@ def close_roblox():
             subprocess.run(cmd, capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW)
         except Exception:
             pass
+
+
+# =============================================================================
+#  Your own routine: record keys + mouse (Windows raw input - nothing is hooked) and play it back
+# =============================================================================
+
+_u32 = ctypes.WinDLL("user32", use_last_error=True)   # own copy: argtypes here don't touch `user32`
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+LRESULT = ctypes.c_ssize_t
+WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+
+class WNDCLASSW(ctypes.Structure):
+    _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH), ("lpszMenuName", wintypes.LPCWSTR),
+                ("lpszClassName", wintypes.LPCWSTR)]
+
+
+class RAWINPUTDEVICE(ctypes.Structure):
+    _fields_ = [("usUsagePage", wintypes.USHORT), ("usUsage", wintypes.USHORT), ("dwFlags", wintypes.DWORD),
+                ("hwndTarget", wintypes.HWND)]
+
+
+class RAWINPUTHEADER(ctypes.Structure):
+    _fields_ = [("dwType", wintypes.DWORD), ("dwSize", wintypes.DWORD), ("hDevice", wintypes.HANDLE),
+                ("wParam", wintypes.WPARAM)]
+
+
+class _RawButtons(ctypes.Structure):
+    _fields_ = [("usButtonFlags", wintypes.USHORT), ("usButtonData", wintypes.USHORT)]
+
+
+class _RawButtonsU(ctypes.Union):
+    _fields_ = [("ulButtons", wintypes.ULONG), ("b", _RawButtons)]
+
+
+class RAWMOUSE(ctypes.Structure):
+    _fields_ = [("usFlags", wintypes.USHORT), ("u", _RawButtonsU), ("ulRawButtons", wintypes.ULONG),
+                ("lLastX", wintypes.LONG), ("lLastY", wintypes.LONG), ("ulExtraInformation", wintypes.ULONG)]
+
+
+class RAWKEYBOARD(ctypes.Structure):
+    _fields_ = [("MakeCode", wintypes.USHORT), ("Flags", wintypes.USHORT), ("Reserved", wintypes.USHORT),
+                ("VKey", wintypes.USHORT), ("Message", wintypes.UINT), ("ExtraInformation", wintypes.ULONG)]
+
+
+class _RawData(ctypes.Union):
+    _fields_ = [("mouse", RAWMOUSE), ("keyboard", RAWKEYBOARD)]
+
+
+class RAWINPUT(ctypes.Structure):
+    _fields_ = [("header", RAWINPUTHEADER), ("data", _RawData)]
+
+
+_u32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+_u32.DefWindowProcW.restype = LRESULT
+_u32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+_u32.RegisterClassW.restype = wintypes.ATOM
+_u32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
+_u32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int,
+                                 ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU,
+                                 wintypes.HINSTANCE, wintypes.LPVOID]
+_u32.CreateWindowExW.restype = wintypes.HWND
+_u32.DestroyWindow.argtypes = [wintypes.HWND]
+_u32.RegisterRawInputDevices.argtypes = [ctypes.POINTER(RAWINPUTDEVICE), wintypes.UINT, wintypes.UINT]
+_u32.RegisterRawInputDevices.restype = wintypes.BOOL
+_u32.GetRawInputData.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPVOID, ctypes.POINTER(wintypes.UINT),
+                                 wintypes.UINT]
+_u32.GetRawInputData.restype = wintypes.UINT
+_u32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+_u32.GetMessageW.restype = wintypes.BOOL
+_u32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+_u32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+_u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+_u32.PostQuitMessage.argtypes = [ctypes.c_int]
+_k32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+_k32.GetModuleHandleW.restype = wintypes.HMODULE
+
+RIDEV_INPUTSINK, RIDEV_REMOVE = 0x00000100, 0x00000001
+RID_INPUT, RIM_TYPEMOUSE, RIM_TYPEKEYBOARD = 0x10000003, 0, 1
+WM_INPUT, WM_CLOSE, WM_DESTROY = 0x00FF, 0x0010, 0x0002
+HWND_MESSAGE = -3
+_VK_NAME = {v: k for k, v in VK.items()}
+_RAW_BUTTONS = ((0x0001, "left", 1), (0x0002, "left", 0), (0x0004, "right", 1), (0x0008, "right", 0),
+                (0x0010, "middle", 1), (0x0020, "middle", 0), (0x0040, "x1", 1), (0x0080, "x1", 0),
+                (0x0100, "x2", 1), (0x0200, "x2", 0))
+RECORD_MAX_EVENTS = 300000
+RECORD_MOVE_BIN = 0.010          # mouse movement is added up per 10 ms (a gaming mouse sends up to 1000 a second)
+
+
+def raw_key_name(vkey, make, flags):
+    """Our key name for a raw keyboard event, or None (left / right Shift, Ctrl and Alt told apart)."""
+    if vkey == 0x10:
+        return "rshift" if make == 0x36 else "shift"
+    if vkey == 0x11:
+        return "rctrl" if flags & 0x02 else "ctrl"
+    if vkey == 0x12:
+        return "ralt" if flags & 0x02 else "alt"
+    return _VK_NAME.get(vkey)
+
+
+class InputRecorder:
+    """Records your keys and mouse with their timing while you play. Windows raw input on a hidden window of its own
+    thread: it sees the input while Roblox is in front, slows nothing down and changes nothing."""
+
+    def __init__(self, skip=()):
+        self.skip = set(skip)
+        self.raw = []          # (seconds, kind, a, b)
+        self.keys, self.buttons = set(), set()
+        self.unknown, self.absolute = set(), False
+        self.t0 = None
+        self.error = None
+        self._hwnd = None
+        self._thread = None
+        self._ready = threading.Event()
+        self._proc = WNDPROC(self._wndproc)
+
+    def start(self):
+        self.t0 = time.perf_counter()
+        self._thread = threading.Thread(target=self._run, name="recorder", daemon=True)
+        self._thread.start()
+        if not self._ready.wait(5):
+            self.error = self.error or "the recorder didn't start"
+        if self.error:
+            raise RuntimeError(self.error)
+
+    def stop(self):
+        if self._hwnd:
+            _u32.PostMessageW(self._hwnd, WM_CLOSE, 0, 0)
+        if self._thread is not None:
+            self._thread.join(5)
+        return self.finish()
+
+    def _add(self, kind, a, b):
+        if len(self.raw) < RECORD_MAX_EVENTS:
+            self.raw.append((time.perf_counter() - self.t0, kind, a, b))
+
+    def _run(self):
+        cls = "ColossalMacroRecorder%d" % id(self)
+        hinst = _k32.GetModuleHandleW(None)
+        wc = WNDCLASSW()
+        wc.lpfnWndProc = self._proc
+        wc.hInstance = hinst
+        wc.lpszClassName = cls
+        if not _u32.RegisterClassW(ctypes.byref(wc)):
+            self.error = "RegisterClass failed (%d)" % ctypes.get_last_error()
+            self._ready.set()
+            return
+        try:
+            hwnd = _u32.CreateWindowExW(0, cls, "", 0, 0, 0, 0, 0, wintypes.HWND(HWND_MESSAGE), None, hinst, None)
+            if not hwnd:
+                self.error = "CreateWindow failed (%d)" % ctypes.get_last_error()
+                return
+            devs = (RAWINPUTDEVICE * 2)(RAWINPUTDEVICE(1, 2, RIDEV_INPUTSINK, hwnd),
+                                        RAWINPUTDEVICE(1, 6, RIDEV_INPUTSINK, hwnd))
+            if not _u32.RegisterRawInputDevices(devs, 2, ctypes.sizeof(RAWINPUTDEVICE)):
+                self.error = "RegisterRawInputDevices failed (%d)" % ctypes.get_last_error()
+                _u32.DestroyWindow(hwnd)
+                return
+            self._hwnd = hwnd
+            self._ready.set()
+            msg = wintypes.MSG()
+            while _u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                _u32.TranslateMessage(ctypes.byref(msg))
+                _u32.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            self._ready.set()
+            _u32.UnregisterClassW(cls, hinst)
+
+    def _wndproc(self, hwnd, msg, wparam, lparam):
+        if msg == WM_INPUT:
+            try:
+                self._read(lparam)
+            except Exception:
+                pass
+        elif msg == WM_CLOSE:
+            off = (RAWINPUTDEVICE * 2)(RAWINPUTDEVICE(1, 2, RIDEV_REMOVE, None), RAWINPUTDEVICE(1, 6, RIDEV_REMOVE, None))
+            _u32.RegisterRawInputDevices(off, 2, ctypes.sizeof(RAWINPUTDEVICE))
+            _u32.DestroyWindow(hwnd)
+            return 0
+        elif msg == WM_DESTROY:
+            _u32.PostQuitMessage(0)
+            return 0
+        return _u32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _read(self, handle):
+        size = wintypes.UINT(0)
+        head = ctypes.sizeof(RAWINPUTHEADER)
+        _u32.GetRawInputData(handle, RID_INPUT, None, ctypes.byref(size), head)
+        if not size.value:
+            return
+        buf = ctypes.create_string_buffer(max(size.value, ctypes.sizeof(RAWINPUT)))
+        if _u32.GetRawInputData(handle, RID_INPUT, buf, ctypes.byref(size), head) != size.value:
+            return
+        ri = RAWINPUT.from_buffer_copy(buf)
+        if ri.header.dwType == RIM_TYPEKEYBOARD:
+            kb = ri.data.keyboard
+            self.on_key(kb.VKey, kb.MakeCode, kb.Flags)
+        elif ri.header.dwType == RIM_TYPEMOUSE:
+            m = ri.data.mouse
+            self.on_mouse(m.usFlags, m.u.b.usButtonFlags, m.u.b.usButtonData, m.lLastX, m.lLastY)
+
+    def on_key(self, vkey, make, flags):
+        if vkey == 0xFF:  # part of a key sequence, not a key
+            return
+        name = raw_key_name(vkey, make, flags)
+        if name is None:
+            self.unknown.add(vkey)
+            return
+        if name in self.skip:
+            return
+        if flags & 0x01:  # released
+            if name in self.keys:
+                self.keys.discard(name)
+                self._add("k", name, 0)
+        elif name not in self.keys:  # held keys repeat: only the first press counts
+            self.keys.add(name)
+            self._add("k", name, 1)
+
+    def on_mouse(self, flags, button_flags, button_data, dx, dy):
+        if flags & 0x01:  # absolute positions (tablet / remote desktop): can't be played back as turns
+            self.absolute = True
+        elif dx or dy:
+            self._add("m", int(dx), int(dy))
+        for bit, name, down in _RAW_BUTTONS:
+            if button_flags & bit:
+                if down and name not in self.buttons:
+                    self.buttons.add(name)
+                    self._add("b", name, 1)
+                elif not down and name in self.buttons:
+                    self.buttons.discard(name)
+                    self._add("b", name, 0)
+        if button_flags & 0x0400:
+            self._add("w", ctypes.c_short(button_data).value, 0)
+
+    def finish(self):
+        """The recording as [[ms, kind, a, b], ...]: mouse movement added up per 10 ms, and everything still held
+        let go at the end."""
+        end = time.perf_counter() - self.t0 if self.t0 else 0.0
+        raw = list(self.raw)
+        for name in sorted(self.keys):
+            raw.append((end, "k", name, 0))
+        for name in sorted(self.buttons):
+            raw.append((end, "b", name, 0))
+        out = []
+        for t, kind, a, b in raw:
+            if kind == "m" and out and out[-1][1] == "m" and t - out[-1][4] < RECORD_MOVE_BIN:
+                out[-1][2] += a
+                out[-1][3] += b
+                continue
+            out.append([t, kind, a, b, t])
+        return [[int(round(t * 1000)), kind, a, b] for t, kind, a, b, _ in out]
+
+
+def recordings_dir():
+    return os.path.join(DATA_DIR, "recordings")
+
+
+def clean_recording(data):
+    """A loaded recording, checked (only known keys / buttons, sane numbers), or None."""
+    if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+        return None
+    events, last = [], 0
+    for ev in data["events"]:
+        if not isinstance(ev, list) or len(ev) != 4 or not isinstance(ev[0], int) or not 0 <= ev[0] <= 3600000:
+            return None
+        t, kind, a, b = ev
+        if t < last:
+            return None
+        last = t
+        if kind == "k" and a in VK and b in (0, 1):
+            pass
+        elif kind == "b" and a in _BUTTON_FLAGS and b in (0, 1):
+            pass
+        elif kind == "m" and isinstance(a, int) and isinstance(b, int) and abs(a) <= 100000 and abs(b) <= 100000:
+            pass
+        elif kind == "w" and isinstance(a, int) and abs(a) <= 12000:
+            pass
+        else:
+            return None
+        events.append([t, kind, a, b])
+    if not events:
+        return None
+    name = data.get("name") if isinstance(data.get("name"), str) else "Recording"
+    return {"name": name[:40] or "Recording", "created": float(data.get("created") or 0),
+            "length": events[-1][0] / 1000.0, "events": events,
+            "inputs": sum(1 for e in events if e[1] in ("k", "b") and e[3] == 1)}
+
+
+def recording_path(rid):
+    return os.path.join(recordings_dir(), rid + ".json") if re.fullmatch(r"rec_\d+", rid or "") else None
+
+
+def load_recording(rid):
+    path = recording_path(rid)
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            rec = clean_recording(json.load(fh))
+    except (OSError, ValueError):
+        return None
+    if rec:
+        rec["id"] = rid
+    return rec
+
+
+def list_recordings():
+    out = []
+    try:
+        names = os.listdir(recordings_dir())
+    except OSError:
+        return out
+    for fn in names:
+        if fn.endswith(".json"):
+            rec = load_recording(fn[:-5])
+            if rec:
+                out.append(rec)
+    return sorted(out, key=lambda r: r["created"])
+
+
+def save_recording(name, events, mon=None):
+    os.makedirs(recordings_dir(), exist_ok=True)
+    n = int(time.time() * 1000)
+    while os.path.exists(recording_path("rec_%d" % n)):
+        n += 1
+    rid = "rec_%d" % n
+    data = {"name": name[:40], "created": time.time(), "screen": [mon["width"], mon["height"]] if mon else None,
+            "events": events}
+    tmp = recording_path(rid) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, separators=(",", ":"))
+    os.replace(tmp, recording_path(rid))
+    return rid
+
+
+def rename_recording(rid, name):
+    path = recording_path(rid)
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    data["name"] = name.strip()[:40] or data.get("name", "Recording")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, separators=(",", ":"))
+
+
+def next_recording_name():
+    used = {r["name"] for r in list_recordings()}
+    n = 1
+    while "Recording %d" % n in used:
+        n += 1
+    return "Recording %d" % n
+
+
+_k32.GetCurrentThread.restype = wintypes.HANDLE
+_k32.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+
+
+def thread_priority(level):
+    """This thread's Windows priority: 2 = highest (a recording plays), -1 = below normal (its watcher), 0 = normal."""
+    try:
+        _k32.SetThreadPriority(_k32.GetCurrentThread(), level)
+    except Exception:
+        pass
+
+
 
 
 def launch_roblox_game(deeplink=None):
@@ -1581,7 +1967,7 @@ class Detector:
             return self.find(key, shot, threshold=threshold)
         name = "rage_scale" if key == "start_rage" else "start_scale"
         learned = getattr(self, name)
-        m = self.find(key, shot, self.start_scales(key), threshold=threshold)
+        m = self.find(key, shot, self.start_scales(key), threshold=threshold, rows=self.search_rows(key))
         if m and (learned is None or abs(m.scale - learned) > 0.001):
             # A new size: the first one that passes may be a step off - keep the best nearby size.
             near = [round(m.scale + d_, 3) for d_ in (-0.05, -0.025, 0.025, 0.05)]
@@ -1629,6 +2015,8 @@ class Detector:
             return ("skip", "raid_start")
         if self.cfg.get("routine") == "Universal" and self.cfg["timings"]["Universal"].get("rage"):
             return ("start_rage", "start")
+        if self.cfg.get("routine") == "Custom":
+            return ("start", "start_rage")
         return ("start",)
 
     def start_visible(self, raid, full_every=1):
@@ -1653,9 +2041,12 @@ class Detector:
         else:
             others = [s for s in RETRY_SCALES if s != 1.0]
             scales = [1.0] if n % 2 else [others[(n // 2) % len(others)]]
+        return self._retry_at(shot, scales)
+
+    def _retry_at(self, shot, scales):
         best = None
         for key in ("retry", "retry_alt"):
-            m = self.find(key, shot, scales)
+            m = self.find(key, shot, scales, rows=self.search_rows(key))
             if m and (best is None or m.score > best.score):
                 best = m
         if best and (self.retry_scale is None or abs(best.scale - self.retry_scale) > 0.001):
@@ -1665,6 +2056,16 @@ class Detector:
             if self.save_cb:
                 self.save_cb()
         return best
+
+    def search_rows(self, key):
+        """Rows a full-screen search for `key` needs: the start icon is on the skill bar at the bottom, the retry
+        button in the lower part of the end screen. Every SEARCH_BAND_FULL_EVERY-th search still covers the whole
+        screen (an unusual layout or your own picture is found anyway). None = the whole screen."""
+        band = SEARCH_BANDS.get(key)
+        if band is None or self._every("band:" + key, SEARCH_BAND_FULL_EVERY):
+            return None
+        h = self.mon["height"]
+        return int(h * band[0]), int(h * band[1])
 
     def band(self, keys, above=1.5, below=2.5):
         """Native rows (y0, y1) around where any of `keys` was seen this session, or None (not seen yet)."""
@@ -1683,6 +2084,21 @@ class Detector:
         the end screen's text and icons are usually scaled the same way."""
         rs = self.retry_scale
         return (1.0,) if not rs or abs(rs - 1.0) < 0.001 else (1.0, rs)
+
+    def watch_retry(self, full):
+        """The retry button for the recorder / the playback watcher: the cheap check where it was seen, and when `full`
+        a full-screen search - at your size, or until that's known two sizes at a time (closest to normal first)."""
+        m = self.roi_find("retry") or self.roi_find("retry_alt")
+        if m is not None or not full:
+            return m
+        shot = self.grab()
+        if shot is None:
+            return None
+        if self.retry_scale is not None:
+            return self.find_retry(shot)
+        order = sorted(RETRY_SCALES, key=lambda s_: abs(s_ - 1.0))
+        self.sweep_at = (getattr(self, "sweep_at", -RETRY_SWEEP_SIZES) + RETRY_SWEEP_SIZES) % len(order)
+        return self._retry_at(shot, [order[(self.sweep_at + j) % len(order)] for j in range(RETRY_SWEEP_SIZES)])
 
     def find_grab(self, shot):
         if not self.pics("grab"):
@@ -1754,7 +2170,7 @@ class Detector:
 #  Settings
 # =============================================================================
 
-ROUTINES = ("Blood Awakening", "Shiki", "Universal", "Female Raid")
+ROUTINES = ("Blood Awakening", "Shiki", "Universal", "Female Raid", "Custom")
 TIMING_SECTIONS = ("Shared",) + ROUTINES
 KEY_ROWS = [
     ("start", "Start / manual start", "Starts the macro. While it waits for a mission, starts the routine right away."),
@@ -1931,6 +2347,12 @@ FIELDS = {
               "After the opening, abilities 4, 3, 2 are pressed one after the other (then again from 4), one this "
               "often, until the raid ends."),
     ],
+    "Custom": [
+        Field("Playback", "mouse_scale", "Mouse movement scale", "num", 1.0, 0.1, 5.0,
+              "Your recorded mouse turns are played back times this. Camera turning too much? Lower it (0.9); "
+              "too little? Raise it (1.1). Keep your Roblox camera sensitivity the same as when you recorded."),
+        _fast_mode(),
+    ],
 }
 
 # "Speed" preset: only dead time is trimmed. Dash / strafe stay as they are - they depend on the map.
@@ -2025,6 +2447,7 @@ def default_config():
         "discord": dict(DEFAULT_DISCORD),
         "reconnect": {"enabled": False, "spots": {}, "click_delay": 2.5, "play_delay": 0.5, "private_server": "",
                       "fail_streak": 3},
+        "custom": {"active": ""},
         "retry_scale": None,
         "start_scale": None,
         "rage_scale": None,
@@ -2171,6 +2594,9 @@ def load_config():
     fsk = rc.get("fail_streak")
     if isinstance(fsk, int) and not isinstance(fsk, bool) and 0 <= fsk <= 50:
         cfg["reconnect"]["fail_streak"] = fsk
+    act = (saved.get("custom") or {}).get("active")
+    if isinstance(act, str) and (act == "" or recording_path(act)):
+        cfg["custom"]["active"] = act
 
     cfg["optimiser"] = load_optimiser(saved.get("optimiser"))
     for name in ("start_scale", "rage_scale"):
@@ -2480,7 +2906,13 @@ ROUTINE_STEPS = {
     "Universal": ["Ability 2", "Dashing", "Strafe", "Ability 3", "Looking down", "Ability 4", "Shift", "Shifted 4",
                   "Ability 5", "Retry"],
     "Female Raid": ["Using buffs", "Shifting", "Killing Eren", "Killing Female", "Opening chests", "Retry"],
+    "Custom": ["Playing", "Waiting for the end", "Retry"],
 }
+PLAYBACK_BEAT = 0.1             # while a recording plays: stop / pause checks this often
+PLAYBACK_WATCH_EVERY = 0.25     # recording / playback: the cheap end-screen check this often...
+WATCH_FULL_EVERY = 4            # ...a full-screen search every 4th look (1s)...
+WATCH_FULL_EVERY_SEEN = 12      # ...every 12th (3s) once the retry button's spot is known
+RETRY_SWEEP_SIZES = 2           # retry size not known yet: this many sizes per full search (not all 12)
 SCAN_INTERVAL = 0.5
 FAST_SCAN_INTERVAL = 0.1
 FULL_SCAN_EVERY = 3             # full-screen retry search every 3rd scan (1.5s) until retry has been seen once
@@ -2489,6 +2921,13 @@ FULL_SCAN_EVERY_SEEN = 8        # once its spot is known the tiny check covers i
 FULL_SCAN_EVERY_SEEN_FAST = 30  # fast mode: every 30th (3s)
 START_FULL_EVERY = 3            # mission start: full-screen search every 3rd look until the icon has been seen once
 START_FULL_EVERY_SEEN = 10      # ...after that the icon's spot is checked and a full search runs every 10th look
+START_RELAX_AFTER = 10.0        # no start this long: a full search only every START_FULL_EVERY_IDLE-th look (~2s)
+START_FULL_EVERY_IDLE = 10
+START_FULL_EVERY_LONG = 20      # waiting over a minute: every 20th look (~4s)
+START_LONG_AFTER = 60.0
+SEARCH_BANDS = {"start": (0.55, 1.0), "start_rage": (0.55, 1.0),   # skill bar: bottom of the game screen
+                "retry": (0.40, 1.0), "retry_alt": (0.40, 1.0)}      # end screen buttons: lower part
+SEARCH_BAND_FULL_EVERY = 4      # ...but every 4th full search looks at the whole screen
 GRAB_LOOK_INTERVAL = 1.5        # how often the 'streak in danger' text is looked for
 HANDS_OFF_MIN = 1.0
 RETRY_RECLICK_AFTER = 3.0
@@ -2528,6 +2967,7 @@ RAID_FAILSAFE_AFTER_SEQUENCE = 180.0
 RAID_FINISH_LOOK = 0.1
 RAID_HEATWAVE_MISSES = 3
 RECONNECT_CHECK_INTERVAL = 2.0
+DISCONNECT_FULL_EVERY = 3       # the Disconnected box: its spot every check, a full-screen search every 3rd (6s)
 RECONNECT_CLOSE_WAIT = 3.0
 RECONNECT_LOAD_WAIT = 25.0
 RECONNECT_COOLDOWN = 60.0
@@ -2587,6 +3027,65 @@ def loot_text(found):
     return ", ".join(LOOT_SHORT[k] if k in ("scroll", "vessel") else PICTURES[k]["label"] for k in LOOT_KINDS if k in found)
 
 
+class PlaybackWatcher:
+    """While a recording plays (and after, until the end screen), this thread looks for the end screen and Roblox's
+    Disconnected message with its own screen capture, so the recording's timing never waits for a screenshot (a
+    full-screen search can take 0.1-0.4s). Normal priority: the recording's thread has a higher one."""
+
+    def __init__(self, eng):
+        self.eng = eng
+        self.found = None  # ("retry", Match) or ("disconnect", reason)
+        self.quit = False
+        self.det = Detector(eng.cfg, eng.log, save_cb=eng.det.save_cb, mon=eng.det.mon)
+        self.det.retry_scale = eng.det.retry_scale
+        for key in ("retry", "retry_alt", "disconnect"):
+            if key in eng.det.hints:
+                self.det.hints[key] = eng.det.hints[key]
+        self.thread = threading.Thread(target=self._run, name="playback-watch", daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        if self.quit:
+            return
+        self.quit = True
+        self.thread.join(3)
+        for key in ("retry", "retry_alt"):  # what it learned is used for the retry click and the next missions
+            if key in self.det.hints:
+                self.eng.det.hints[key] = self.det.hints[key]
+        if self.det.retry_scale:
+            self.eng.det.retry_scale = self.det.retry_scale
+        try:
+            self.det.close()
+        except Exception:
+            pass
+
+    def _run(self):
+        looks, next_dc = 0, 0.0
+        while not self.quit and self.found is None:
+            try:
+                looks += 1
+                seen = "retry" in self.det.hints or "retry_alt" in self.det.hints
+                m = self.det.watch_retry(looks % (WATCH_FULL_EVERY_SEEN if seen else WATCH_FULL_EVERY) == 0)
+                if m is not None:
+                    time.sleep(RETRY_CONFIRM_DELAY)
+                    again = self.det.roi_find("retry") or self.det.roi_find("retry_alt")
+                    if again is not None and abs(again.cx - m.cx) < 20 * self.det.scale \
+                            and abs(again.cy - m.cy) < 20 * self.det.scale:
+                        self.found = ("retry", again)
+                        return
+                now = time.time()
+                if self.eng.reconnect_on and now >= next_dc:
+                    next_dc = now + RECONNECT_CHECK_INTERVAL
+                    if self.det.look("disconnect", DISCONNECT_FULL_EVERY) is not None:
+                        self.found = ("disconnect", "the Disconnected message was seen")
+                        return
+            except Exception:
+                pass
+            time.sleep(PLAYBACK_WATCH_EVERY)
+
+
 class Engine:
     def __init__(self, cfg, out, discord=None):
         self.cfg = cfg
@@ -2615,6 +3114,9 @@ class Engine:
         self.rc_request = False     # True (the !reconnect command) or the reason to rejoin
         self.rc_next = 0.0
         self.fail_streak = 0        # failed missions in a row
+        self.record_name = None     # set by the window: this session records a new routine instead of playing
+        self.recording = None       # the recording the Custom routine plays
+        self.held_buttons = set()
         self.freeze_watch = False   # on from the first mission: rejoin when the screen stops changing
         self.freeze_ref = None
         self.freeze_since = 0.0
@@ -2704,7 +3206,10 @@ class Engine:
         return self.cfg["keys"][name]
 
     def timeout(self):
-        return max(10.0, float(self.cfg["failsafe"]["seconds"]))
+        base = max(10.0, float(self.cfg["failsafe"]["seconds"]))
+        if self.routine == "Custom" and self.recording:
+            return max(base, self.recording["length"] + 30.0)  # never while your recording still plays
+        return base
 
     # ---- control (called by the window) ------------------------------------------------------
     def running(self):
@@ -2738,6 +3243,8 @@ class Engine:
         self.paused = False
 
     def toggle_pause(self):
+        if self.running() and self.record_name:
+            return False  # a recording can't be paused - Stop finishes it
         if self.running():
             self.paused = not self.paused
             return self.paused
@@ -2763,6 +3270,15 @@ class Engine:
             except Exception:
                 pass
         self.held.clear()
+        self.release_buttons()
+
+    def release_buttons(self):
+        for name in list(self.held_buttons):
+            try:
+                mouse_button_named(name, False)
+            except Exception:
+                pass
+        self.held_buttons.clear()
 
     def release_all(self):
         names = set(self.held)
@@ -2773,10 +3289,12 @@ class Engine:
             except Exception:
                 pass
         self.held.clear()
+        self.release_buttons()
 
     # ---- the heartbeat: stop / pause / reconnect / failsafe / retry detection ------------------
-    def tick(self, scan=True):
-        """Returns how many seconds were spent paused (0 normally)."""
+    def tick(self, scan=True, light=False):
+        """Returns how many seconds were spent paused (0 normally). light: no screenshots at all (while a recording
+        plays its timing must never wait - the playback watcher thread looks at the screen instead)."""
         if self.quit:
             raise StopMacro()
         paused_for = 0.0
@@ -2808,10 +3326,12 @@ class Engine:
                 raise Disconnected(reason)
             if self.rescuing and self.rescue_t0 and now - self.rescue_t0 > RECONNECT_RESCUE_LIMIT:
                 raise Disconnected("the failsafe has been running for %g minutes" % (RECONNECT_RESCUE_LIMIT / 60))
-            if now >= self.rc_next:
+            if not light and now >= self.rc_next:
                 self.rc_next = now + RECONNECT_CHECK_INTERVAL
-                if self.det.look("disconnect") is not None:
+                if self.det.look("disconnect", DISCONNECT_FULL_EVERY) is not None:
                     raise Disconnected("the Disconnected message was seen")
+        if light:
+            return paused_for
         if self.freeze_watch and not self.reconnecting and now >= self.freeze_next:
             self.freeze_next = now + FREEZE_CHECK_EVERY
             self.check_frozen(now)
@@ -2829,11 +3349,16 @@ class Engine:
 
     def check_frozen(self, now):
         """Roblox froze or closed mid-session: the screen (below the status bar) stays exactly the same."""
-        shot = self.det.grab() if self.det is not None else None
-        if shot is None:
+        if self.det is None:
+            return
+        m = self.det.mon  # the middle of the game screen (where the game moves; not the macro's status bar)
+        try:
+            raw = self.det.grabber.grab_rect(m["width"] // 4, m["height"] // 4, m["width"] // 2, m["height"] // 2)
+        except Exception:
+            return
+        if raw is None or not raw[::8, ::8, :3].any():
             return  # no picture (black screen): not proof of anything
-        g = cv2.cvtColor(shot.small[:, :, :3], cv2.COLOR_BGR2GRAY)
-        g = cv2.resize(g[int(g.shape[0] * 0.08):], (96, 50), interpolation=cv2.INTER_AREA)
+        g = cv2.resize(cv2.cvtColor(raw[:, :, :3], cv2.COLOR_BGR2GRAY), (96, 54), interpolation=cv2.INTER_AREA)
         if self.freeze_ref is None or frame_changed(self.freeze_ref, g):
             self.freeze_ref, self.freeze_since, self.freeze_told = g, now, False
             return
@@ -3057,8 +3582,15 @@ class Engine:
         waited_from = time.time()
         fast = self.fast()
         next_follow, hinted = waited_from + FOLLOW_WINDOW_EVERY, False
+        loops = 0
         while True:
-            self.tick(scan=scan_retry or time.time() - waited_from > RESCAN_RETRY_AFTER)
+            loops += 1
+            waited = time.time() - waited_from
+            scan = scan_retry or waited > RESCAN_RETRY_AFTER
+            idle_every = START_FULL_EVERY_LONG if waited > START_LONG_AFTER else START_FULL_EVERY_IDLE
+            if scan and waited > START_RELAX_AFTER and loops % idle_every:
+                scan = False  # waiting a while: the retry button is looked for every ~2-4s, not every half second
+            self.tick(scan=scan)
             now = time.time()
             if now >= next_follow:
                 # The window can be moved / resized while the next mission loads: keep watching the right spot.
@@ -3082,10 +3614,14 @@ class Engine:
                 if reason:
                     self.end_session(reason)
             seen_before = any(k in self.det.hints for k in self.det.start_keys(self.raid_mode))
-            if self.det.start_visible(self.raid_mode, START_FULL_EVERY_SEEN if seen_before else START_FULL_EVERY):
+            full_every = START_FULL_EVERY_SEEN if seen_before else START_FULL_EVERY
+            if now - waited_from > START_RELAX_AFTER:  # waiting a while (lobby, AFK): look less often
+                full_every = max(full_every, START_FULL_EVERY_LONG if now - waited_from > START_LONG_AFTER
+                                 else START_FULL_EVERY_IDLE)
+            if self.det.start_visible(self.raid_mode, full_every):
                 self.log("Raid started" if self.raid_mode else "Mission started (ability 2 icon seen)")
-                if not fast and not self.raid_mode:
-                    self.wait(START_SETTLE_DELAY, scan=False)
+                if not fast and not self.raid_mode and self.routine != "Custom":
+                    self.wait(START_SETTLE_DELAY, scan=False)  # (Custom: recording and playback both start right here)
                 return
             time.sleep(0.1 if fast else 0.2)
 
@@ -3115,6 +3651,169 @@ class Engine:
         self.set_status("running")
         self.focus_game()
         self.finder_apply()
+
+    # ---- your own routine: record one mission, play it back every mission ----
+    def record_mission(self):
+        """Wait for the mission start, then record your keys and mouse until the end screen shows (or Stop)."""
+        while True:
+            try:
+                self.wait_for_mission_start(scan_retry=False)
+                break
+            except RetryFound:  # an end screen is up: recording starts with the next mission
+                self.log("An end screen is showing - click Retry in Roblox; recording starts when the mission does")
+                self.wait(3.0, scan=False)
+        rec = InputRecorder({self.cfg["keys"][h] for h in HOTKEYS})
+        try:
+            rec.start()
+        except Exception as e:
+            self.log("Could not start recording (%s)" % e)
+            return
+        stop = key_display(self.k("stop"))
+        self.set_status("running")
+        self.set_step("Recording")
+        self.log("Recording - play the mission. It stops by itself on the end screen (or press %s)" % stop)
+        t0 = time.time()
+        why = "the end screen showed"
+        try:
+            looks = 0
+            while not self.end_screen_up(looks % WATCH_FULL_EVERY == 0):
+                looks += 1
+                self.wait(PLAYBACK_WATCH_EVERY, scan=False)  # heartbeat: the stop key
+                self.show("Recording", "%s recorded - it stops on the end screen (or %s)" % (fmt_run(time.time() - t0), stop))
+        except StopMacro:
+            why = "you pressed Stop"
+        finally:
+            events = rec.stop()
+        if rec.absolute:
+            self.log("Note: your mouse sends screen positions (tablet / remote desktop?) - mouse turns weren't recorded")
+        if rec.unknown:
+            self.log("Note: %d key(s) the macro can't press weren't recorded" % len(rec.unknown))
+        presses = sum(1 for e in events if e[1] in ("k", "b") and e[3] == 1)
+        if not presses:
+            self.log("Nothing was recorded (no key or button presses) - not saved")
+            return
+        try:
+            rid = save_recording(self.record_name, events, self.det.mon if self.det else None)
+        except OSError as e:
+            self.log("Could not save the recording (%s)" % e)
+            return
+        self.log("Recording stopped (%s): saved '%s' - %s, %d presses. Pick Custom and press Start to play it."
+                 % (why, self.record_name, fmt_run(events[-1][0] / 1000.0), presses))
+        self.out.put(("recorded", rid))
+
+    def end_screen_up(self, full):
+        """Is the retry button on screen? A cheap spot check; `full` adds a full-screen search (watch_retry). A second
+        look a moment later confirms it."""
+        if not self.det.watch_retry(full):
+            return False
+        self.wait(0.3, scan=False)
+        again = self.det.roi_find("retry") or self.det.roi_find("retry_alt")
+        return again is not None
+
+    def run_custom(self):
+        """Play the recording from the mission start, to the millisecond, with the heartbeat (stop, pause, retry,
+        failsafe, reconnect) in between. Then wait for the end screen."""
+        rec = self.recording
+        events = rec["events"]
+        self.begin_run()
+        self.set_step("Playing")
+        self.show("Playing your recording", "%s  -  %s" % (rec["name"], fmt_run(rec["length"])))
+        scale = float(self.rt("mouse_scale"))
+        keys_down, buttons_down = set(), set()
+        fx = fy = 0.0
+        watcher = PlaybackWatcher(self)
+        thread_priority(2)
+        try:
+            watcher.start()
+            t0 = time.perf_counter()
+            beat = t0 + PLAYBACK_BEAT
+            i = 0
+            while i < len(events):
+                now = time.perf_counter()
+                if now >= beat:
+                    paused = self.tick(scan=False, light=True)  # stop / pause / rejoin requests - no screenshots
+                    if watcher.found:
+                        self.log("End screen during the recording - stopping it")
+                        self.watcher_result(watcher)
+                    beat = time.perf_counter() + PLAYBACK_BEAT
+                    if paused:
+                        t0 += paused  # the recording carries on where it was; held keys go down again
+                        for name in keys_down:
+                            self.key_down(name)
+                        for name in buttons_down:
+                            mouse_button_named(name, True)
+                            self.held_buttons.add(name)
+                    continue
+                due = t0 + events[i][0] / 1000.0
+                if now < due:
+                    # Python's sleep on Windows uses a high-resolution timer (about 1 ms): no busy-waiting and no
+                    # system-wide timer change needed.
+                    time.sleep(min(due - now, max(0.001, beat - now)))
+                    continue
+                _, kind, a, b = events[i]
+                i += 1
+                if kind == "k":
+                    if b:
+                        self.key_down(a)
+                        keys_down.add(a)
+                    elif a in keys_down:
+                        self.key_up(a)
+                        keys_down.discard(a)
+                elif kind == "m":
+                    fx += a * scale
+                    fy += b * scale
+                    ix, iy = int(fx), int(fy)
+                    fx, fy = fx - ix, fy - iy
+                    if ix or iy:
+                        mouse_move_rel(ix, iy)
+                elif kind == "b":
+                    if b:
+                        mouse_button_named(a, True)
+                        buttons_down.add(a)
+                        self.held_buttons.add(a)
+                    elif a in buttons_down:
+                        mouse_button_named(a, False)
+                        buttons_down.discard(a)
+                        self.held_buttons.discard(a)
+                elif kind == "w":
+                    mouse_wheel_raw(a)
+        except BaseException:
+            watcher.stop()
+            raise
+        finally:
+            thread_priority(0)
+            for name in keys_down:
+                try:
+                    self.key_up(name)
+                except Exception:
+                    pass
+            for name in buttons_down:
+                try:
+                    mouse_button_named(name, False)
+                except Exception:
+                    pass
+                self.held_buttons.discard(name)
+        self.set_step("Waiting for the end")
+        self.show("Recording played", "Waiting for the end screen")
+        self.log("Recording played - waiting for the end screen")
+        try:
+            while True:
+                self.tick(scan=False)  # stop / pause / reconnect / frozen game; the watcher looks for the end screen
+                self.watcher_result(watcher)
+                if (self.cfg["failsafe"]["enabled"] and not self.rescuing and self.mission_t0 is not None
+                        and time.time() - self.mission_t0 > self.timeout()):
+                    watcher.stop()
+                    self.rescue()
+                time.sleep(0.1)
+        finally:
+            watcher.stop()
+
+    def watcher_result(self, watcher):
+        if watcher.found:
+            kind, what = watcher.found
+            if kind == "retry":
+                raise RetryFound(what, None)
+            raise Disconnected(what)
 
     # ---- missions (Blood Awakening / Shiki / Universal) ----------------------------------------
     def run_mission(self):
@@ -4339,6 +5038,16 @@ class Engine:
                 self.log("Session limit: stops %s%s" % (" or ".join(lim), ", then closes Roblox"
                                                          if self.cfg["app"].get("close_roblox_at_end") else ""))
             trim_run_log()
+            if self.record_name:
+                self.record_mission()
+                return
+            if self.routine == "Custom":
+                self.recording = load_recording(self.cfg["custom"].get("active"))
+                if not self.recording:
+                    self.log("No recording to play - record one first: Your build page > Record new")
+                    return
+                self.log("Custom: playing '%s' (%s, %d presses)" % (self.recording["name"],
+                         fmt_run(self.recording["length"]), self.recording["inputs"]))
             self.reconnect_on = False
             if self.cfg["reconnect"]["enabled"]:
                 missing = reconnect_missing(self.cfg, self.raid_mode)
@@ -4360,6 +5069,8 @@ class Engine:
                         need_start, after_retry = False, False
                     if self.raid_mode:
                         self.raid_routine()
+                    elif self.routine == "Custom":
+                        self.run_custom()
                     else:
                         self.run_mission()
                     need_start = True
@@ -4383,6 +5094,7 @@ class Engine:
             self.mission_t0 = None
             self.rescuing = False
             self.paused = False
+            self.record_name = None
             self.stop_skip_spam()
             try:
                 self.release_all()
@@ -6431,6 +7143,7 @@ A quick tour: where everything is, how to read the Guide, and what we recommend.
 
 ## Your build
 - Shows only what the routine you picked needs: the skill layout picture (which skill goes on which key, before and after you shift), family, skill tree, perks, artifacts and memories. Pick another routine at the top and it changes.
+- With Custom picked it's where you record your own routine: Record new, then play one mission - it starts and stops by itself. Your recordings are listed there (Use, Rename, Delete).
 
 ## Runs, Analytics, Loot, All-time stats
 - Runs: every run this session with its time, result and loot, and how long each step of the last run took.
@@ -6986,7 +7699,7 @@ class App:
         self.settings = None
         self.now_title = "Ready"
         self.current_step = None
-        self.breath = 0.0
+        self.breath = 0.5  # the current step's shade (fixed: an animated bar costs CPU all run long)
         self.log_file = None
         self.last_graph_sent = None
         if not headless:
@@ -7028,7 +7741,6 @@ class App:
             self.root.after(3000, self.check_updates)
         self.root.after(50, self.poll)
         self.root.after(1000, self.tick_clock)
-        self.root.after(90, self.breathe)
         self.root.after(150, self.timer_tick)
         self.root.after(60000, self.graph_timer)
 
@@ -7309,10 +8021,13 @@ class App:
         routine = self.cfg["routine"]
         if routine == "Universal" and self.cfg["timings"]["Universal"].get("rage"):
             routine = "Universal (Rage)"
-        b = BUILDS[routine]
         inner = tk.Frame(self.build_box, bg=CARD)
         inner.pack(fill="both", expand=True, padx=px(24), pady=px(20))
         self.build_inner = inner
+        if routine == "Custom":
+            self.build_custom_page(inner)
+            return
+        b = BUILDS[routine]
         head = tk.Frame(inner, bg=CARD)
         head.pack(fill="x")
         label(head, "What you need for %s" % routine, 13, TEXT, True).pack(side="left")
@@ -7349,6 +8064,98 @@ class App:
             firsts[side] = False
         # wrap the right column's text to the room it really has (it changes with the window width)
         right.bind("<Configure>", lambda e: [t.configure(wraplength=max(px(120), e.width - px(6))) for t in right_texts])
+
+    def build_custom_page(self, inner):
+        recording = self.engine.running() and bool(self.engine.record_name)
+        head = tk.Frame(inner, bg=CARD)
+        head.pack(fill="x")
+        label(head, "Your recorded routine", 13, TEXT, True).pack(side="left")
+        small = dict(padx=px(14), pady=px(7), font=(FONT_SEMI, 9), radius=px(9))
+        if recording:
+            Btn(head, "Stop recording", self.on_stop, "danger", **small).pack(side="right")
+        else:
+            b = Btn(head, "Record new", self.start_recording, "primary", **small)
+            b.pack(side="right")
+            if self.engine.running() or self.scanner.running():
+                b.set_enabled(False)
+        k = self.cfg["keys"]
+        label(inner, "Record one mission and the macro plays it back every mission - then it reads the end screen, "
+                     "clicks retry and goes again, like the other routines (stats, loot, Discord, failsafe, reconnect). "
+                     "Missions only, not raids.", 9, MUTED, wraplength=px(680), justify="left").pack(
+            anchor="w", pady=(px(6), px(12)))
+        steps = ("Press Record new, then go into Roblox.",
+                 "Start a mission. Recording starts by itself when your ability 2 icon shows (or press %s)."
+                 % key_display(k["start"]),
+                 "Play the whole mission the way you want it played - keys, mouse turns, clicks and scrolling.",
+                 "It stops by itself on the end screen (or press %s). Your hotkeys aren't recorded." % key_display(k["stop"]),
+                 "Pick the recording below and press Start. Same Roblox camera sensitivity as when you recorded.")
+        for n, text in enumerate(steps, 1):
+            row = tk.Frame(inner, bg=CARD)
+            row.pack(fill="x", pady=px(1))
+            label(row, str(n), 9, ACCENT, True).pack(side="left", anchor="n")
+            label(row, text, 9, TEXT, wraplength=px(640), justify="left").pack(side="left", padx=(px(10), 0))
+        label(inner, "RECORDINGS", 7, DIM, True).pack(anchor="w", pady=(px(18), px(6)))
+        recs = list_recordings()
+        active = self.cfg["custom"].get("active")
+        if recs and not any(r["id"] == active for r in recs):
+            active = self.cfg["custom"]["active"] = recs[-1]["id"]
+            save_config(self.cfg)
+        if not recs:
+            label(inner, "None yet - press Record new.", 9, DIM).pack(anchor="w")
+            return
+        mini = dict(padx=px(11), pady=px(5), font=(FONT_SEMI, 8), radius=px(8))
+        for r in reversed(recs):
+            row = tk.Frame(inner, bg=CARD)
+            row.pack(fill="x", pady=px(3))
+            on = r["id"] == active
+            label(row, "\u25cf" if on else "\u25cb", 10, ACCENT if on else DIM).pack(side="left")
+            label(row, r["name"], 10, TEXT, True).pack(side="left", padx=(px(8), px(10)))
+            when = time.strftime("%d %b %H:%M", time.localtime(r["created"])) if r["created"] else ""
+            label(row, "%s   \u00b7   %d presses   \u00b7   %s" % (fmt_run(r["length"]), r["inputs"], when), 9, DIM).pack(
+                side="left")
+            Btn(row, "Delete", lambda rid=r["id"], nm=r["name"]: self.delete_recording(rid, nm), "ghost", **mini).pack(
+                side="right")
+            Btn(row, "Rename", lambda rid=r["id"], nm=r["name"]: self.rename_recording(rid, nm), "ghost", **mini).pack(
+                side="right", padx=(0, px(4)))
+            if on:
+                label(row, "PLAYS ON START", 7, ACCENT, True).pack(side="right", padx=(0, px(10)))
+            else:
+                Btn(row, "Use", lambda rid=r["id"]: self.use_recording(rid), "normal", **mini).pack(
+                    side="right", padx=(0, px(4)))
+
+    def start_recording(self):
+        if self.engine.running() or self.scanner.running():
+            self.add_log("Stop the macro (or the build scan) first")
+            return
+        self.on_start(record=next_recording_name())
+
+    def use_recording(self, rid):
+        self.cfg["custom"]["active"] = rid
+        save_config(self.cfg)
+        self.refresh_build_page()
+
+    def rename_recording(self, rid, name):
+        from tkinter import simpledialog
+        new = simpledialog.askstring(APP_NAME, "New name for '%s':" % name, initialvalue=name, parent=self.root)
+        if new and new.strip():
+            try:
+                rename_recording(rid, new)
+            except (OSError, ValueError) as e:
+                self.add_log("Could not rename it (%s)" % e)
+            self.refresh_build_page()
+
+    def delete_recording(self, rid, name):
+        if not messagebox.askyesno(APP_NAME, "Delete the recording '%s'? This can't be undone." % name, parent=self.root):
+            return
+        try:
+            os.remove(recording_path(rid))
+            self.add_log("Deleted the recording '%s'" % name)
+        except OSError as e:
+            self.add_log("Could not delete it (%s)" % e)
+        if self.cfg["custom"].get("active") == rid:
+            self.cfg["custom"]["active"] = ""
+            save_config(self.cfg)
+        self.refresh_build_page()
 
     def open_tour(self):
         GuideWindow(self, APP_TOUR.splitlines(), "How to use the app")
@@ -7931,7 +8738,8 @@ class App:
 
     def apply_subtitle(self):
         hints = {"Blood Awakening": "Colossal + Blood Awakening", "Shiki": "Shiki build", "Universal": "Thunder spears",
-                 "Female Raid": "Female Raid - set the chest spots in Settings"}
+                 "Female Raid": "Female Raid - set the chest spots in Settings",
+                 "Custom": "Your recorded routine - record it on the Your build page"}
         self.subtitle.configure(text=hints[self.cfg["routine"]])
 
     def on_routine(self, value):
@@ -8032,13 +8840,9 @@ class App:
         except tk.TclError:
             return False
 
-    def breathe(self):
-        if self.current_step is not None and self.engine.running() and not self.engine.paused and self.visible():
-            self.breath = (math.sin(time.time() * 2 * math.pi / 1.8) + 1) / 2
-            self.draw_progress()
-        self.root.after(90, self.breathe)
-
     def set_now(self, title, detail=None):
+        if title == self.now_title and (detail is None or detail == self.detail_lbl.cget("text")):
+            return  # the macro repeats its status often (every key press): only changes are drawn
         self.now_title = title
         self.now_lbl.configure(text=title)
         if detail is not None:
@@ -8083,7 +8887,7 @@ class App:
             earned = "".join("   \u00b7   %s %s" % (n, fmt_amount(st[k])) for k, n in (("gold", "Gold"), ("exp", "EXP"))
                              if st[k])
             self.total_lbls[(fam, "loot")].configure(text="Loot: " + (", ".join(parts) if parts else "none yet") + earned)
-            names = ("Female Raid",) if fam == "raids" else ("Blood Awakening", "Shiki", "Universal")
+            names = ("Female Raid",) if fam == "raids" else ("Blood Awakening", "Shiki", "Universal", "Custom")
             bests = self.cfg["stats"].get("best", {})
             self.total_lbls[(fam, "best")].configure(
                 text="Best: " + "   ".join("%s %s" % (n, fmt_run(bests.get(n))) for n in names))
@@ -8097,12 +8901,17 @@ class App:
         t0 = e.mission_t0
         if t0 is not None and e.running():
             if not e.paused:
-                self.timer_lbl.configure(text=fmt_run(time.time() - t0), fg=TEXT)
+                text, fg = fmt_run(time.time() - t0), TEXT
+            else:
+                text, fg = None, None
         else:
             hist = e.session["history"]
             last = hist[-1]["time"] if hist else None
-            self.timer_lbl.configure(text=fmt_run(last) if last else "", fg=DIM)
-        self.root.after(150, self.timer_tick)
+            text, fg = (fmt_run(last) if last else ""), DIM
+        if text is not None and (text, fg) != getattr(self, "_timer_shown", None):
+            self._timer_shown = (text, fg)
+            self.timer_lbl.configure(text=text, fg=fg)
+        self.root.after(200, self.timer_tick)
 
     def refresh_runs(self):
         hist = self.engine.session["history"]
@@ -8193,7 +9002,7 @@ class App:
         return "\n".join(lines) or "No runs yet."
 
     # ---- actions -----------------------------------------------------------------------------
-    def on_start(self):
+    def on_start(self, record=None):
         if self.scanner.running():
             self.add_log("A build scan is running - wait for it or press Stop")
             return
@@ -8201,10 +9010,21 @@ class App:
             if self.engine.state == "waiting":
                 self.engine.request_manual_start()
             return
+        if not record and self.cfg["routine"] == "Custom" and not load_recording(self.cfg["custom"].get("active")):
+            self.add_log("Custom: record a routine first - Your build page > Record new")
+            self.show_tab("Build")
+            return
         prev = user32.GetForegroundWindow()
         prev_is_ours = window_pid(prev) == os.getpid()
+        self.engine.record_name = record
         if self.engine.start():
-            self.add_log("Starting %s..." % self.cfg["routine"])
+            if record:
+                self.add_log("Recording '%s': go into a mission - it starts when your ability 2 icon shows (%s = now) "
+                             "and stops on the end screen (or %s)" % (record, key_display(self.cfg["keys"]["start"]),
+                                                                       key_display(self.cfg["keys"]["stop"])))
+                self.refresh_build_page()
+            else:
+                self.add_log("Starting %s..." % self.cfg["routine"])
             self.update_buttons()
             self.refresh_stats()
             if self.cfg["app"]["mini_bar"]:
@@ -8222,6 +9042,9 @@ class App:
             self.root.after(200, refocus)
 
     def on_pause(self):
+        if self.engine.running() and self.engine.record_name:
+            self.add_log("A recording can't be paused - press Stop to finish it")
+            return
         if self.engine.running():
             paused = self.engine.toggle_pause()
             if not paused:
@@ -8481,7 +9304,8 @@ class App:
                 elif kind == "show":
                     self.set_now(msg[1], msg[2])
                 elif kind == "detail":
-                    self.detail_lbl.configure(text=msg[1])
+                    if msg[1] != self.detail_lbl.cget("text"):
+                        self.detail_lbl.configure(text=msg[1])
                 elif kind == "stats":
                     self.refresh_stats()
                 elif kind == "save":
@@ -8495,6 +9319,8 @@ class App:
                     self.mini.hide()
                     self.update_buttons()
                     self.refresh_stats()
+                    if self.cfg["routine"] == "Custom":
+                        self.refresh_build_page()
                     if self.root.state() == "iconic":
                         self.restore_window()
                 elif kind == "hotkey":
@@ -8508,6 +9334,10 @@ class App:
                     self.scan_done(msg[1])
                 elif kind == "update":
                     self.show_update(msg[1], msg[2], msg[3])
+                elif kind == "recorded":
+                    self.cfg["custom"]["active"] = msg[1]
+                    save_config(self.cfg)
+                    self.refresh_build_page()
                 elif kind == "bot":
                     self.on_bot_command(msg[1])
                 elif kind == "run":
@@ -8644,7 +9474,24 @@ def selftest(out_path):
             ok("screen reading reads a perk name and level", got == ("Avatar of Ymir", 10), str(got))
         except Exception as e:
             ok("screen reading reads a perk name and level", False, "%s: %s" % (type(e).__name__, e))
-        ok("build page for every routine", set(ROUTINES) <= set(BUILDS) and all(
+        rr = InputRecorder()  # the event logic, fed by hand (your own typing can't get in)
+        rr.t0 = time.perf_counter()
+        rr.on_key(0x57, 0x11, 0)
+        rr.on_key(0x57, 0x11, 0)
+        rr.on_mouse(0, 0x0001, 0, 3, -2)
+        rr.on_mouse(0, 0x0400, 0xFF88, 0, 0)
+        got = rr.finish()
+        ok("recorder: keys, repeats, mouse, wheel, held keys let go",
+           [e[1:] for e in got] == [["k", "w", 1], ["m", 3, -2], ["b", "left", 1], ["w", -120, 0], ["k", "w", 0],
+                                    ["b", "left", 0]] and raw_key_name(0x11, 0x1D, 2) == "rctrl", str(got))
+        live = InputRecorder()
+        live.start()
+        live.stop()
+        ok("recorder: raw input starts and stops", live.error is None and not live._thread.is_alive())
+        ok("recordings are checked when loaded", clean_recording({"events": [[0, "k", "w", 1], [50, "k", "w", 0]]})
+           and clean_recording({"events": [[0, "k", "notakey", 1]]}) is None
+           and clean_recording({"events": [[50, "k", "w", 1], [0, "k", "w", 0]]}) is None)
+        ok("build page for every routine", set(ROUTINES) - {"Custom"} <= set(BUILDS) and all(
             os.path.isfile(resource_path("assets", "layouts", BUILDS[r]["layout"] + ".png")) for r in BUILDS))
         rel = [{"tag_name": "v1.2-beta", "html_url": "https://github.com/%s/releases/tag/v1.2-beta" % FEEDBACK_REPO,
                 "assets": [{"name": "Colossal-Macro-v1.2-beta.exe", "updated_at": "2026-11-24T11:34:35Z"}]}]
