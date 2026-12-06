@@ -2957,7 +2957,12 @@ RESCUE_SPAM_TIME = 5.0
 RESCUE_SPAM_INTERVAL = 0.1
 RESCUE_WAIT_START = 2.0
 RESCUE_WAIT = 15.0
-RESCUE_CLICK_DELAY = 0.5
+RESCUE_CLICK_DELAY = 0.5         # the failsafe looks for the retry button this often...
+RESCUE_SHOT_GAP = 3.0            # ...but clicks (= a thunder spear) only this often: right after ejecting you can
+                                 # still be in the air, where spears miss you - spread out, some are left once
+                                 # you've landed (8 spears last ~24s)
+RESCUE_LOOK_AFTER = 9.0          # clicking this long without the end: look at the ground (if not done already)
+RESCUE_STUCK_NOTICE = 60.0       # clicking this long without the end: say so (log + Discord)
 SHIFT_LOCK_HOLD = 0.06
 SHIFT_LOCK_SETTLE = 0.15
 RAID_LOOK_INTERVAL = 0.25
@@ -4527,10 +4532,12 @@ class Engine:
                     break
                 self.show("Stuck mission", "Waiting %.0fs before %s" % (remaining, "looking down" if fs["look_down"] else "clicking"))
                 self.wait(min(0.5, remaining))
-            if fs["look_down"]:
+            looked = bool(fs["look_down"])
+            if looked:
                 self.show("Stuck mission", "Looking at the ground")
                 self.look_down(fs["look_time"], int(fs["look_pixels"]))
-            self.show("Stuck mission", "Clicking until the retry button shows up")
+            self.show("Stuck mission", "Clicking every %gs until the retry button shows up" % RESCUE_SHOT_GAP)
+            clicks_from, last_click, told = time.time(), 0.0, False
             while True:
                 self.tick(False)
                 loop_start = time.time()
@@ -4542,7 +4549,24 @@ class Engine:
                         self.rescuing = False
                         self.raid_finish(fin)
                         raise RaidFinished()
-                self.click_spot(cx, cy)
+                clicking = loop_start - clicks_from
+                if not looked and clicking >= RESCUE_LOOK_AFTER:
+                    looked = True
+                    self.log("Failsafe: clicking hasn't ended it yet - looking at the ground so the spears land at "
+                             "your feet")
+                    self.show("Stuck mission", "Looking at the ground")
+                    self.look_down(fs["look_time"], int(fs["look_pixels"]))
+                if not told and clicking >= RESCUE_STUCK_NOTICE:
+                    told = True
+                    msg = ("The failsafe hasn't ended the mission after %d seconds of clicking - nothing is killing you "
+                           "(no titan can reach you, or you're out of thunder spears)." % RESCUE_STUCK_NOTICE)
+                    msg += (" Auto-reconnect rejoins the game soon." if self.reconnect_on else
+                            " Turn on auto-reconnect (Settings > Reconnect) to rejoin the game by itself next time.")
+                    self.log(msg)
+                    self.notify(msg, ping=True, kind="notify_failsafe")
+                if time.time() - last_click >= RESCUE_SHOT_GAP:
+                    last_click = time.time()
+                    self.click_spot(cx, cy)
                 end = loop_start + RESCUE_CLICK_DELAY
                 while time.time() < end:
                     self.tick(False)
@@ -6283,8 +6307,9 @@ class SettingsWindow:
         inner = page.inner
         fs = self.cfg["failsafe"]
         self.page_title(inner, "Failsafe", "If a mission runs too long, the macro ejects (ability 2), waits 15s, then "
-                                           "clicks until the retry button shows up. The Female Raid has its own "
-                                           "3 minute limit.")
+                                           "clicks every %gs (a thunder spear at your feet) until the retry button "
+                                           "shows up - if that hasn't ended it after a few shots, it looks at the "
+                                           "ground. The Female Raid has its own 3 minute limit." % RESCUE_SHOT_GAP)
         sec = self.section(inner, "Stuck mission")
         self.fs_enabled = tk.BooleanVar(value=fs["enabled"])
         self.switch(sec, "Failsafe on", self.fs_enabled)
