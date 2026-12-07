@@ -2,9 +2,9 @@
 Colossal Macro - grind macro for Attack on Titan Revolution (Roblox).
 
 Routines (pick one in the app):
-    Blood Awakening  ability 2 -> (look up) -> dash -> strafe left -> shift (ability 5) -> shifted ability 4 -> ability 5 loop
     Shiki            ability 2 -> (look up) -> dash -> strafe -> ability 3 -> buy time until ability 4 -> ability 4 -> shift ...
-    Universal        ability 2 -> (look up) -> dash -> strafe -> ability 3 -> look down -> ability 4 -> shift ...
+    Universal        ability 2 -> (look up, tilt down) -> dash -> strafe -> ability 3 -> look down -> ability 4 -> shift
+                     (with or without the Blood Awakening memory - it has no routine of its own any more)
     Female Raid      skip cutscenes, buffs, shift, ability cycle, heatwave, open the chests, finish
 Every mission / raid ends with the retry button: the macro reads the result + loot, clicks retry and goes again.
 
@@ -2170,7 +2170,7 @@ class Detector:
 #  Settings
 # =============================================================================
 
-ROUTINES = ("Blood Awakening", "Shiki", "Universal", "Female Raid", "Custom")
+ROUTINES = ("Universal", "Shiki", "Female Raid", "Custom")
 TIMING_SECTIONS = ("Shared",) + ROUTINES
 KEY_ROWS = [
     ("start", "Start / manual start", "Starts the macro. While it waits for a mission, starts the routine right away."),
@@ -2245,7 +2245,7 @@ FIELDS = {
         Field("Start", "fix_shift_lock", "Fix shift lock at start", "bool", False,
               help="On: the shift-lock key is pressed once the moment the mission starts, before anything else."),
         Field("Start", "no_bicorn", "No Feathered Bicorn", "bool", False,
-              help="Turn on if you don't have the Feathered Bicorn. Blood Awakening, Shiki and Universal then look up "
+              help="Turn on if you don't have the Feathered Bicorn. Shiki and Universal then look up "
                    "right before the opening dash (shift-lock key, mouse up, shift-lock key), so the dash still "
                    "reaches the titans. It's the last part of 'Wait after ability 2', so it adds no time. Off = no "
                    "look up (have the Bicorn? leave it off)."),
@@ -2271,17 +2271,6 @@ FIELDS = {
               "After the retry click the macro goes on as soon as the end screen is gone (at least 1s, at most "
               "this long). Nothing is pressed meanwhile; if retry is still showing after 3s it is clicked again."),
     ],
-    "Blood Awakening": [
-        _skip_ability2(), _fast_mode(),
-        Field("Strafe left", "strafe_left_time", "Strafe left time", "sec", 8.0, 0, 60,
-              "After the dashing, the left key is double-tapped over and over this long, then the shift starts. 0 = off."),
-        Field("Strafe left", "strafe_gap", "Gap between strafes", "range", (0.15, 0.25), 0, 5, "Random pause between two strafes."),
-        Field("Speed finder", "speed_finder", "Speed finder (shorter dash / strafe)", "bool", False,
-              help="On: the macro tries a shorter Strafe left time, then a shorter Dash spam time (Shared), 1s at a "
-                   "time with 3 runs per try, and keeps a shorter time only when those runs really finished faster and "
-                   "none needed the failsafe. The log says what it is trying. It turns itself off when nothing faster "
-                   "is left. While it's on it sets those two times itself."),
-    ] + _shift_fields(),
     "Shiki": [
         _skip_ability2(), _fast_mode(),
         Field("Ability 3", "after_strafe", "Wait after strafe", "sec", 0.3, 0, 10, "Pause between the strafe and ability 3."),
@@ -2300,6 +2289,13 @@ FIELDS = {
     ] + _shift_fields(),
     "Universal": [
         _skip_ability2(), _fast_mode(),
+        Field("Dash tilt (no Feathered Bicorn)", "level_after", "Tilt down after", "sec", 1.0, 0, 30,
+              "No Feathered Bicorn only: this long into the dash the camera tilts back down (shift lock, mouse down, "
+              "shift lock), so you stop climbing - low enough for your thunder spears to hit the titans, high enough "
+              "that they can't grab you. 0 = never (climbs the whole dash)."),
+        Field("Dash tilt (no Feathered Bicorn)", "level_pixels", "Tilt down amount", "pix", 150, 0, 2000,
+              "How far the mouse moves down then. 150 (the same as Look up amount) levels the dash out again. More = "
+              "the rest of the dash goes down; too much and the titans grab you during the dash."),
         Field("Ability 3", "after_strafe", "Wait after strafe", "sec", 0.0, 0, 10, "Pause between the strafe and ability 3."),
         Field("Look down", "look_time", "Look down time", "sec", 2.0, 0, 20, "Seconds the mouse is dragged down (shift lock, mouse down, shift lock)."),
         Field("Look down", "look_pixels", "Pixels per step", "pix", 15, 1, 200, "Pixels the mouse moves down every 0.01 s."),
@@ -2452,7 +2448,7 @@ def default_config():
         "start_scale": None,
         "rage_scale": None,
         "stats": {"missions": new_family_stats(), "raids": new_family_stats(), "best": {}},
-        "learned": {},  # things the macro worked out by itself (auto-learned picture, Speed finder progress)
+        "learned": {},  # things the macro worked out by itself (auto-learned picture)
         "optimiser": default_optimiser(),
     }
 
@@ -2515,10 +2511,9 @@ def load_config():
 
     timings = saved.get("timings") or {}
     if timings and not any(isinstance(v, dict) for v in timings.values()):
-        # v1.0 had one flat list (Blood Awakening only): split it into Shared + Blood Awakening.
+        # v1.0 had one flat list (Blood Awakening only): keep its Shared values.
         shared_keys = {f.key for f in FIELDS["Shared"]}
-        timings = {"Shared": {k: v for k, v in timings.items() if k in shared_keys},
-                   "Blood Awakening": {k: v for k, v in timings.items() if k not in shared_keys}}
+        timings = {"Shared": {k: v for k, v in timings.items() if k in shared_keys}}
     for sec in TIMING_SECTIONS:
         saved_sec = timings.get(sec) if isinstance(timings.get(sec), dict) else {}
         for f in FIELDS[sec]:
@@ -2527,7 +2522,7 @@ def load_config():
             v = clean_spot(saved_sec[f.key]) if f.kind == "spot" else clean_value(f, saved_sec[f.key])
             if v is not None:
                 cfg["timings"][sec][f.key] = v
-    for sec in ("Blood Awakening", "Shiki", "Universal"):
+    for sec in ("Shiki", "Universal"):
         saved_sec = timings.get(sec) if isinstance(timings.get(sec), dict) else {}
         if "smart_a4" not in saved_sec and cfg["timings"][sec].get("smart_shift"):
             cfg["timings"][sec]["smart_a4"] = True  # had the speed preset before this option existed
@@ -2627,18 +2622,6 @@ def load_config():
     ln = saved.get("learned") if isinstance(saved.get("learned"), dict) else {}
     if isinstance(ln.get("shifted"), bool):
         cfg["learned"]["shifted"] = ln["shifted"]
-    fd = ln.get("finder")
-    if isinstance(fd, dict) and fd.get("knob") in ("strafe", "dash"):
-        clean = {"knob": fd["knob"]}
-        for name in ("base", "trial"):
-            vals = fd.get(name) if isinstance(fd.get(name), list) else []
-            clean[name] = [float(v) for v in vals if isinstance(v, (int, float)) and 1 <= v <= 36000][-10:]
-        tv, pv = fd.get("trial_value"), fd.get("prev_value")
-        if isinstance(tv, (int, float)) and isinstance(pv, (int, float)) and 0 <= tv <= 60 and 0 <= pv <= 60:
-            clean["trial_value"], clean["prev_value"] = float(tv), float(pv)
-        else:
-            clean["trial"] = []
-        cfg["learned"]["finder"] = clean
     old = saved.get("totals") or {}  # v1.0
     if old and not st:
         for name, new in (("missions", "runs"), ("retries", "retries"), ("rescues", "rescues")):
@@ -2900,7 +2883,6 @@ class Discord:
 # =============================================================================
 
 ROUTINE_STEPS = {
-    "Blood Awakening": ["Ability 2", "Dashing", "Strafe left", "Shift", "Shifted 4", "Ability 5", "Retry"],
     "Shiki": ["Ability 2", "Dashing", "Strafe", "Ability 3", "Buying time", "Ability 4", "Shift", "Shifted 4",
               "Ability 5", "Retry"],
     "Universal": ["Ability 2", "Dashing", "Strafe", "Ability 3", "Looking down", "Ability 4", "Shift", "Shifted 4",
@@ -2942,10 +2924,6 @@ A4_SAFETY_EVERY = 2.0           # after the spam was cut short, ability 5's loop
 A4_SAFETY_TIME = 8.0            # ...for this long, in case it hadn't really gone off
 LEARN_MAX_TRIES = 3             # auto-learn tries per session for the Shifted picture
 LEARN_STABLE_AFTER = 0.3        # the titan bar spot is looked at again this much later: it must not have changed
-FINDER_RUNS = 3                 # Speed finder: runs per try
-FINDER_STEP = 1.0               # ...seconds taken off per try
-FINDER_KNOBS = {"strafe": ("Blood Awakening", "strafe_left_time", "Strafe left time", 2.0, "dash"),
-                "dash": ("Shared", "dash_time", "Dash spam time", 3.0, "done")}  # section, key, label, floor, next
 ICON_GONE_TIMEOUT = 20.0
 FOLLOW_WINDOW_EVERY = 3.0      # while waiting for a mission: check the Roblox window's spot this often
 START_HINT_AFTER = 45.0        # no start icon this long -> say once what is being looked for
@@ -3475,7 +3453,8 @@ class Engine:
         self.press_lock(SHIFT_LOCK_HOLD)
         self.pause_for(SHIFT_LOCK_SETTLE)
 
-    def look_up(self, total, pixels):
+    def look_up(self, total, pixels, down=False):
+        """Shift lock, mouse up `pixels` (down with down=True) spread over the time, shift lock - `total` seconds."""
         press, lock_wait, unlock_wait = 0.06, 0.08, 0.1
         move = max(0.05, total - 2 * press - lock_wait - unlock_wait)
         self.press_lock(press)
@@ -3486,7 +3465,7 @@ class Engine:
             self.tick(False)
             target = int(round(pixels * i / steps))
             if target > done:
-                mouse_move_rel(0, -(target - done))
+                mouse_move_rel(0, (target - done) if down else -(target - done))
                 done = target
             time.sleep(move / steps)
         self.press_lock(press)
@@ -3655,7 +3634,6 @@ class Engine:
         self.count("runs")
         self.set_status("running")
         self.focus_game()
-        self.finder_apply()
 
     # ---- your own routine: record one mission, play it back every mission ----
     def record_mission(self):
@@ -3820,7 +3798,7 @@ class Engine:
                 raise RetryFound(what, None)
             raise Disconnected(what)
 
-    # ---- missions (Blood Awakening / Shiki / Universal) ----------------------------------------
+    # ---- missions (Shiki / Universal) ----------------------------------------
     def run_mission(self):
         self.begin_run()
         r = self.routine
@@ -3846,62 +3824,53 @@ class Engine:
 
         self.set_step("Dashing")
         self.log("Dashing for %gs" % self.sh("dash_time"))
-        self.spam_dash(self.sh("dash_time"))
+        level_at = self.rt("level_after") if r == "Universal" and look_time and self.rt("level_pixels") > 0 else 0.0
+        if 0 < level_at < self.sh("dash_time"):
+            # No Feathered Bicorn: climb only at the start of the dash, then level out - climbing the whole dash
+            # leaves you far above the titans, where the thunder spears barely do damage (in-game tests)
+            dash_end = time.time() + self.sh("dash_time")
+            self.spam_dash(level_at)
+            self.show("Dashing", "Tilting down - shift lock, mouse down, shift lock")
+            self.log("No Feathered Bicorn: tilting down after %gs of dashing (%dpx)" % (level_at, self.rt("level_pixels")))
+            self.look_up(min(look_time, 0.4), self.rt("level_pixels"), down=True)
+            self.spam_dash(max(0.0, dash_end - time.time()))
+        else:
+            self.spam_dash(self.sh("dash_time"))
 
         left = self.k("left")
-        if r == "Blood Awakening":
-            self.set_step("Strafe left")
-            left_time = self.rt("strafe_left_time")
-            if left_time > 0:
-                self.show("Strafe left", "Strafing %s for %gs" % (key_display(left), left_time))
-                self.log("Strafing left (%s) for %gs" % (key_display(left), left_time))
-                end = time.time() + left_time
-                next_strafe = time.time()
-                while True:
-                    now = time.time()
-                    remaining = end - now
-                    if remaining <= 0:
-                        break
-                    self.detail("Strafing left... %.0fs left" % remaining)
-                    if now >= next_strafe:
-                        self.double_tap(left)
-                        next_strafe = time.time() + random.uniform(*self.rt("strafe_gap"))
-                    self.wait(0.05, scan=False)
-            self.log("Going to the ability 5 shift")
+        self.set_step("Strafe")
+        self.show("Strafe", "Double-tap %s" % key_display(left))
+        self.double_tap(left)
+        self.wait(self.rt("after_strafe"), scan=False)
+        self.set_step("Ability 3")
+        self.show("Ability 3")
+        self.log("Ability 3")
+        self.tap(self.k("ability3"))
+        if r == "Universal":
+            self.set_step("Looking down")
+            self.show("Looking down", "Shift lock, mouse down, shift lock")
+            self.log("Universal: looking down")
+            self.look_down(self.rt("look_time"), self.rt("look_pixels"), settle=0)
+            self.set_step("Ability 4")
+            self.show("Ability 4", "Spamming ability 4 for %gs" % self.rt("ability4_time"))
+            self.log("Ability 4 spam for %gs" % self.rt("ability4_time"))
+            self.spam_key_for(self.k("ability4"), self.rt("ability4_time"), self.rt("ability4_interval"), "ability 4")
+            self.wait(self.rt("after_ability"))
         else:
-            self.set_step("Strafe")
-            self.show("Strafe", "Double-tap %s" % key_display(left))
-            self.double_tap(left)
-            self.wait(self.rt("after_strafe"), scan=False)
-            self.set_step("Ability 3")
-            self.show("Ability 3")
-            self.log("Ability 3")
-            self.tap(self.k("ability3"))
-            if r == "Universal":
-                self.set_step("Looking down")
-                self.show("Looking down", "Shift lock, mouse down, shift lock")
-                self.log("Universal: looking down")
-                self.look_down(self.rt("look_time"), self.rt("look_pixels"), settle=0)
-                self.set_step("Ability 4")
-                self.show("Ability 4", "Spamming ability 4 for %gs" % self.rt("ability4_time"))
-                self.log("Ability 4 spam for %gs" % self.rt("ability4_time"))
+            self.set_step("Buying time")
+            self.show("Buying time", "Strafing %s until ability 4 is off cooldown" % key_display(left))
+            self.log("Buying time for %.0fs (ability 4 cooldown)" % self.rt("cooldown"))
+            icon_seen = self.buy_time()
+            self.set_step("Ability 4")
+            if icon_seen:
+                self.show("Ability 4", "Icon seen - spamming ability 4 for %gs" % self.rt("ability4_time"))
+                self.log("Ability 4 spam for %gs (icon seen)" % self.rt("ability4_time"))
                 self.spam_key_for(self.k("ability4"), self.rt("ability4_time"), self.rt("ability4_interval"), "ability 4")
-                self.wait(self.rt("after_ability"))
             else:
-                self.set_step("Buying time")
-                self.show("Buying time", "Strafing %s until ability 4 is off cooldown" % key_display(left))
-                self.log("Buying time for %.0fs (ability 4 cooldown)" % self.rt("cooldown"))
-                icon_seen = self.buy_time()
-                self.set_step("Ability 4")
-                if icon_seen:
-                    self.show("Ability 4", "Icon seen - spamming ability 4 for %gs" % self.rt("ability4_time"))
-                    self.log("Ability 4 spam for %gs (icon seen)" % self.rt("ability4_time"))
-                    self.spam_key_for(self.k("ability4"), self.rt("ability4_time"), self.rt("ability4_interval"), "ability 4")
-                else:
-                    self.show("Ability 4")
-                    self.log("Ability 4")
-                    self.tap(self.k("ability4"))
-                self.wait(self.rt("after_ability"))
+                self.show("Ability 4")
+                self.log("Ability 4")
+                self.tap(self.k("ability4"))
+            self.wait(self.rt("after_ability"))
         self.shift_sequence()
 
     def buy_time(self):
@@ -4172,93 +4141,6 @@ class Engine:
                                      % (now - start, end - now))
                             return True
             self.wait(min(interval, max(remaining, 0.01)))
-
-    # ---- Speed finder: shorter dash / strafe, kept only when runs really get faster -------------------------
-    def finder_apply(self):
-        """At a run start: while a shorter time is being tried, make sure it's the one in use."""
-        if self.routine != "Blood Awakening":
-            return
-        st = self.cfg["learned"].get("finder") or {}
-        spec = FINDER_KNOBS.get(st.get("knob"))
-        trying = spec is not None and st.get("trial_value") is not None
-        if not self.rt("speed_finder"):
-            if st:
-                if trying:  # it was turned off in the middle of a try: put the old time back
-                    self.cfg["timings"][spec[0]][spec[1]] = st["prev_value"]
-                    self.log("Speed finder is off - %s back to %gs" % (spec[2], st["prev_value"]))
-                self.cfg["learned"]["finder"] = {}
-                self.out.put(("save",))
-            return
-        if trying:
-            self.cfg["timings"][spec[0]][spec[1]] = st["trial_value"]
-
-    def finder_after_run(self, length, rescued, result):
-        if self.routine != "Blood Awakening" or not self.rt("speed_finder"):
-            return
-        st = self.cfg["learned"].setdefault("finder", {})
-        st.setdefault("knob", "strafe")
-        st.setdefault("base", [])
-        if FINDER_KNOBS.get(st["knob"]) is None:
-            return
-        label = FINDER_KNOBS[st["knob"]][2]
-        bad = rescued or result == "failed" or not length
-        if st.get("trial_value") is None:
-            if not bad:
-                st["base"].append(round(length, 2))
-                del st["base"][:-FINDER_RUNS]
-                if len(st["base"]) < FINDER_RUNS:
-                    self.log("Speed finder: timing your current settings (%d/%d)" % (len(st["base"]), FINDER_RUNS))
-                else:
-                    self.finder_next(st)
-        elif bad:
-            self.finder_reject(st, "a run %s" % ("needed the failsafe" if rescued else "failed"))
-        else:
-            st.setdefault("trial", []).append(round(length, 2))
-            n = len(st["trial"])
-            if n < FINDER_RUNS:
-                self.log("Speed finder: %s %gs - run %d/%d took %s" % (label, st["trial_value"], n, FINDER_RUNS,
-                                                                        fmt_run(length)))
-            else:
-                old, new = median(st["base"]), median(st["trial"])
-                if new <= old - FINDER_STEP / 2.0:
-                    self.log("Speed finder: %s %gs is faster (%s vs %s) - kept" % (label, st["trial_value"],
-                                                                                    fmt_run(new), fmt_run(old)))
-                    st.update(base=st["trial"], trial=[], trial_value=None, prev_value=None)
-                    self.finder_next(st)
-                else:
-                    self.finder_reject(st, "was not faster (%s vs %s)" % (fmt_run(new), fmt_run(old)))
-        self.out.put(("save",))
-
-    def finder_next(self, st):
-        """Try the next shorter time, moving on to the next setting when one is at its lowest."""
-        while True:
-            spec = FINDER_KNOBS.get(st["knob"])
-            if spec is None:
-                self.finder_done()
-                return
-            sec, key, label, floor, nxt = spec
-            cur = self.cfg["timings"][sec][key]
-            value = round(cur - FINDER_STEP, 2)
-            if value >= floor:
-                st.update(trial_value=value, prev_value=cur, trial=[])
-                self.cfg["timings"][sec][key] = value
-                self.log("Speed finder: trying %s %gs (was %gs) for the next %d runs" % (label, value, cur, FINDER_RUNS))
-                return
-            st["knob"] = nxt
-
-    def finder_reject(self, st, why):
-        sec, key, label, floor, nxt = FINDER_KNOBS[st["knob"]]
-        self.cfg["timings"][sec][key] = st["prev_value"]
-        self.log("Speed finder: %s %gs %s - back to %gs" % (label, st["trial_value"], why, st["prev_value"]))
-        st.update(trial=[], trial_value=None, prev_value=None, knob=nxt)
-        self.finder_next(st)
-
-    def finder_done(self):
-        t = self.cfg["timings"]
-        self.cfg["learned"]["finder"] = {}
-        t["Blood Awakening"]["speed_finder"] = False
-        self.log("Speed finder done: Strafe left time %gs, Dash spam time %gs. It turned itself off - turn it on "
-                 "again to search once more." % (t["Blood Awakening"]["strafe_left_time"], t["Shared"]["dash_time"]))
 
     def raid_routine(self):
         self.begin_run()
@@ -4863,7 +4745,6 @@ class Engine:
             append_run_log(found_at, self.routine, length, result, entry["loot"], was_rescued, steps)
         except Exception as e:
             self.log("Could not write runs.csv (%s)" % e)
-        self.finder_after_run(length, was_rescued, result)
         self.notify(embed=self.mission_embed(result, found, length, was_rescued, new_best, rewards), png=png,
                     kind="notify_mission")
         if stop_reason:
@@ -6012,12 +5893,11 @@ class SettingsWindow:
         for sec in TIMING_SECTIONS:
             sf = ScrollFrame(holder)
             self.tsec_frames[sec] = sf
-            if sec in ("Blood Awakening", "Shiki", "Universal"):
+            if sec in ("Shiki", "Universal"):
                 box = self.section(sf.inner, "Presets",
                                    "Speed: smart shift wait, ability 4 spam that stops once used, fast retry and shorter "
                                    "dead waits (after ability 2, before the last ability 5, after retry). Dash and strafe "
-                                   "stay yours - the Speed finder (Blood Awakening) can shorten them by testing. The Runs "
-                                   "tab shows how long each step took.")
+                                   "stay yours. The Runs tab shows how long each step took.")
                 pr = tk.Frame(box, bg=CARD)
                 pr.pack(anchor="w")
                 Btn(pr, "Load speed preset", lambda s_=sec: self.load_preset(s_, True), "primary").pack(side="left")
@@ -7099,14 +6979,6 @@ _OPTIONAL = "Any legendary memory, or memories that add damage"
 _BICORN = ("Turn on Settings > Timings > Shared > No Feathered Bicorn - the macro looks up before the dash so "
            "it still reaches the titans")
 BUILDS = {
-    "Blood Awakening": {"layout": "blood", "rows": [
-        ("Family", "Any - Shiki for luck, Fritz for extra gems", False),
-        ("Perks", "Warchief or Stormwrath, Immortal, Founder's Blessing or Avatar of Ymir, Munition Masters", False),
-        ("Artifacts", "Colossal Scars and Cloak, both with Shifter Dmg%", False),
-        ("Memories", "Blood Awakening (required)", True),
-        ("Optional", _OPTIONAL, False),
-        ("No Feathered Bicorn?", _BICORN, False),
-        ("Avoid", _AVOID, False)]},
     "Shiki": {"layout": "shiki", "rows": [
         ("Family", "Shiki", False),
         ("Skill tree", "Right - right - left", False),
@@ -7124,6 +6996,7 @@ BUILDS = {
         ("You need", "Godforged or Avatar of Ymir", True),
         ("Artifacts", "Colossal Scars and Cloak, both with TS Dmg%", False),
         ("Memories", "Apotheosis and Afterimages (both required)", True),
+        ("Blood Awakening?", "Use Universal with or without the Blood Awakening memory", False),
         ("Optional", _OPTIONAL, False),
         ("No Feathered Bicorn?", _BICORN, False),
         ("Avoid", _AVOID, False)]},
@@ -7152,7 +7025,7 @@ A quick tour: where everything is, how to read the Guide, and what we recommend.
 
 ## The window
 - Sidebar (left): Build optimiser, Dashboard, Your build, Runs, Analytics, Loot and All-time stats. At the bottom: Appearance (theme and colours), Settings, Guide and Feedback (a bug or an idea - opens a filled-in GitHub issue).
-- Top bar: the page you're on, this tour, the routine picker (Blood Awakening, Shiki, Universal, Female Raid) and the status badge (Idle, Waiting, Running, Paused).
+- Top bar: the page you're on, this tour, the routine picker (Universal, Shiki, Female Raid, Custom) and the status badge (Idle, Waiting, Running, Paused).
 
 ## Build optimiser
 - Pick Shifter, Thunder Spear or ODM at the top. It shows the best build you can equip, slot by slot (Body, Offense, Defense, Support and your family's extra slots), your memories, why each perk was picked, and Get next: the 3 upgrades that would make the build strongest, with how much (%) and where they come from.
@@ -7178,7 +7051,7 @@ A quick tour: where everything is, how to read the Guide, and what we recommend.
 ## Settings
 - Keybinds: the keys the macro presses - make them match your game. The Start / Pause / Stop hotkeys are here too.
 - Reconnect: auto-rejoin on a disconnect, a frozen game or too many failed runs in a row - your private server if you paste its link. App > Updates: a button at the top when a new version (or a fixed exe) is out.
-- Timings: every wait and spam time, one page per routine. "Load speed preset" makes it faster, "Load defaults" puts it back. The Speed finder (Blood Awakening) finds shorter dash and strafe times by itself.
+- Timings: every wait and spam time, one page per routine. "Load speed preset" makes it faster, "Load defaults" puts it back.
 - Pictures: what the macro looks for on the screen. "Test detection now" shows what it can see. If something isn't seen, press Capture (or End screen, for results and loot) and drag a box around it.
 - Failsafe: what happens when a mission gets stuck. Discord: messages, the stats graph and bot commands. Reconnect: rejoins the game after a disconnect. App: your screen, session limits (stop after X runs or hours) and loot tracking.
 - Press Save at the bottom after changing anything.
@@ -7189,7 +7062,7 @@ A quick tour: where everything is, how to read the Guide, and what we recommend.
 
 ## Recommendations
 - Set up your build first (Your build page) and check your keys in Settings > Keybinds.
-- Load the speed preset (Settings > Timings > your routine) and, for Blood Awakening, turn on the Speed finder.
+- Load the speed preset (Settings > Timings > your routine).
 - Leave the mouse and keyboard alone while it runs. Windowed and fullscreen both work - don't resize the window during a session.
 - For long sessions lower the Roblox graphics and set a session limit (Settings > App).
 - Watch the first 2-3 runs: the log shows the start icon and retry button being found and your shift being learned.
@@ -8762,7 +8635,7 @@ class App:
         self.refresh_stats()
 
     def apply_subtitle(self):
-        hints = {"Blood Awakening": "Colossal + Blood Awakening", "Shiki": "Shiki build", "Universal": "Thunder spears",
+        hints = {"Shiki": "Shiki build", "Universal": "Thunder spears - with or without Blood Awakening",
                  "Female Raid": "Female Raid - set the chest spots in Settings",
                  "Custom": "Your recorded routine - record it on the Your build page"}
         self.subtitle.configure(text=hints[self.cfg["routine"]])
@@ -8912,7 +8785,7 @@ class App:
             earned = "".join("   \u00b7   %s %s" % (n, fmt_amount(st[k])) for k, n in (("gold", "Gold"), ("exp", "EXP"))
                              if st[k])
             self.total_lbls[(fam, "loot")].configure(text="Loot: " + (", ".join(parts) if parts else "none yet") + earned)
-            names = ("Female Raid",) if fam == "raids" else ("Blood Awakening", "Shiki", "Universal", "Custom")
+            names = ("Female Raid",) if fam == "raids" else ("Universal", "Shiki", "Custom")
             bests = self.cfg["stats"].get("best", {})
             self.total_lbls[(fam, "best")].configure(
                 text="Best: " + "   ".join("%s %s" % (n, fmt_run(bests.get(n))) for n in names))
@@ -9548,10 +9421,10 @@ def selftest(out_path):
         url, body, headers = build_discord_request(dict(DEFAULT_DISCORD, mode="webhook", url="https://discord.com/api/webhooks/1/x"),
                                                    "hi", {"title": "t"}, b"\x89PNG", True)
         ok("discord message builds", url.endswith("/x") and b"payload_json" in body and "multipart" in headers["Content-Type"])
-        fake = [{"t": time.time() - i * 400, "routine": "Blood Awakening", "seconds": 45.0, "result": "completed",
+        fake = [{"t": time.time() - i * 400, "routine": "Universal", "seconds": 45.0, "result": "completed",
                  "loot": ["scroll"], "rescued": False} for i in range(20)]
-        pics = [render_report(fake, "Blood Awakening", time.time(), {"start": time.time() - 900, "retries": 2}),
-                render_report(fake, "Blood Awakening", time.time(), size=(578, 230), compact=True),
+        pics = [render_report(fake, "Universal", time.time(), {"start": time.time() - 900, "retries": 2}),
+                render_report(fake, "Universal", time.time(), size=(578, 230), compact=True),
                 render_report([], "Female Raid", time.time(), size=(300, 400), compact=True)]
         ok("stats graph draws", [p.size for p in pics] == [(960, 840), (578, 230), (300, 400)])
         det = Detector(app.cfg, lambda t: None)
