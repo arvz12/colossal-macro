@@ -6,6 +6,8 @@ Grind macro for **Attack on Titan Revolution** (Roblox), built for Colossal user
 
 **Discord:** [join the Colossal Macro server](https://discord.gg/j2C5R3QBXk) for updates, help and support tickets.
 
+> **⚠️ Update 7 Dec - re-download the exe now.** AOTR changed the Blood Awakening memory (you now start with half a bar), so the Blood Awakening routine is gone: use **Universal**, with or without the memory - the app switches you over by itself. Without the Feathered Bicorn, the dash now levels out after 1 second so your thunder spears hit the titans. Your copy does **not** update itself: get the new exe from [Releases](../../releases), or press **Get the fixed exe** at the top of the app.
+
 ## What it does
 - **Build optimiser:** pick Shifter, Thunder Spear or ODM - it reads your perks and memories off the game's menus and shows the best build you can equip, slot by slot, plus the 3 upgrades that would make it strongest.
 - Routines: Universal (thunder spears - with or without the Blood Awakening memory), Shiki, Female Raid - and **Custom**: record one mission of your own and the macro plays it back every mission (with retry, loot, Discord, failsafe and reconnect).
@@ -24,19 +26,13 @@ No **Feathered Bicorn**? Turn on **Settings > Timings > Shared > No Feathered Bi
 
 Blood Awakening memory? Use **Universal** - since AOTR made Blood Awakening start with half a bar, it has no routine of its own.
 
-### Shiki
-![Shiki skill layout](assets/layouts/shiki.png)
-- **Family:** Shiki - skill tree right, right, left
-- **Perks:** Kengo or Godforged, Immortal, Founder's Blessing or Avatar of Ymir, Munition Masters - you need **Godforged or Avatar of Ymir**
-- **Artifacts:** Colossal Scars and Cloak, both with TS Dmg%
-- **Memories:** **Apotheosis** and **Afterimages** (both required); optional: any legendary memory or memories that add damage
-
 ### Universal (thunder spears)
 ![Universal skill layout](assets/layouts/universal.png)
 - **Family:** Fritz, or Reiss, or any other - skill tree right, right, left (don't unlock the skill tree for the Fritz family)
 - **Perks:** Kengo or Godforged, Immortal, Founder's Blessing or Avatar of Ymir, Munition Masters - you need **Godforged or Avatar of Ymir**
 - **Artifacts:** Colossal Scars and Cloak, both with TS Dmg%
 - **Memories:** **Apotheosis** and **Afterimages** (both required); optional: any legendary memory or memories that add damage
+- **Blood Awakening memory:** works with or without it
 
 ### Universal - Rage preset (more damage, no Avatar of Ymir needed)
 ![Universal Rage skill layout](assets/layouts/universal_rage.png)
@@ -45,6 +41,13 @@ Blood Awakening memory? Use **Universal** - since AOTR made Blood Awakening star
 - **Perks:** Kengo or Godforged, Immortal, Founder's Blessing, Munition Masters - Avatar of Ymir not needed
 - **Memories:** **Apotheosis** (required); optional: Afterimages, any legendary memory or memories that add damage
 - The Order: Rage icon is built in - nothing to capture
+
+### Shiki
+![Shiki skill layout](assets/layouts/shiki.png)
+- **Family:** Shiki - skill tree right, right, left
+- **Perks:** Kengo or Godforged, Immortal, Founder's Blessing or Avatar of Ymir, Munition Masters - you need **Godforged or Avatar of Ymir**
+- **Artifacts:** Colossal Scars and Cloak, both with TS Dmg%
+- **Memories:** **Apotheosis** and **Afterimages** (both required); optional: any legendary memory or memories that add damage
 
 ### Female Raid
 ![Female Raid skill layout](assets/layouts/female.png)
